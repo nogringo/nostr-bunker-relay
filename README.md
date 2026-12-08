@@ -1,20 +1,19 @@
-# strfry - a nostr relay
+# nostr-bunker-relay
 
-![strfry logo](docs/strfry.svg)
+A relay dedicated to [NIP-46](https://github.com/nostr-protocol/nips/blob/master/46.md) remote signing (Nostr Connect, "bunkers"). It is a fork of [strfry](https://github.com/hoytech/strfry), and the binary and commands keep the `strfry` name.
 
-strfry is a relay for the [nostr protocol](https://github.com/nostr-protocol/nostr)
+With the `strfry.conf` of this repo:
 
-* Supports most applicable NIPs: 1, 2, 4, 9, 11, 28, 40, 42, 45, 70, 77
-* No external database required: All data is stored locally on the filesystem in LMDB
-* Hot reloading of config file: No server restart needed for many config param changes
-* Zero downtime restarts, for upgrading binary without impacting users
-* Websocket compression using permessage-deflate with optional sliding window, when supported by clients. Optional on-disk compression using zstd dictionaries.
-* Durable writes: The relay never returns an `OK` until an event has been confirmed as committed to the DB
-* Built-in support for real-time streaming (up/down/both) events from remote relays, and bulk import/export of events from/to jsonl files
-* [negentropy](https://github.com/hoytech/negentropy)-based set reconcilliation for efficient syncing with clients or between relays, accurate counting of events between relays, and more
-* Prometheus metrics endpoint for monitoring relay activity (client/relay messages by verb, events by kind)
+* Only kind 24133 is accepted, with events of up to 256 KiB
+* Events are kept in memory and never written to disk. A signer that is briefly offline gets the requests of the last 10 minutes when it reconnects
+* Clients can't list who talks to whom: a filter must name the keys it is about
+* Rate limits apply per IP, and per recipient for messages from unknown keys. Responses to requests are free, so a hosted signer can answer thousands of users from one IP
+* Memory stays bounded when many slow clients are connected
+* Prometheus metrics are available at `/metrics`
 
-If you are using strfry, please [join our telegram chat](https://t.me/strfry_users). Hopefully soon we'll migrate this to nostr.
+To put it online, follow the [deployment guide](docs/DEPLOYMENT.md). Rate limits depend on the reverse proxy setup described there.
+
+The rest of this document comes from strfry. Commands that manage stored events (import, export, sync, router, etc) still work, but a relay that only handles NIP-46 doesn't need them.
 
 <hr>
 
@@ -58,7 +57,7 @@ A C++20 compiler is required, along with a few other common dependencies.
 On Debian/Ubuntu use these commands:
 
     sudo apt install -y git g++ make libssl-dev zlib1g-dev liblmdb-dev libflatbuffers-dev libsecp256k1-dev libzstd-dev
-    git clone https://github.com/hoytech/strfry && cd strfry/
+    git clone https://github.com/nogringo/nostr-bunker-relay && cd nostr-bunker-relay/
     git submodule update --init
     make setup-golpe
     make -j4
@@ -66,7 +65,7 @@ On Debian/Ubuntu use these commands:
 FreeBSD has slightly different commands (warning: possibly out of date):
 
     pkg install -y gmake git perl5 openssl lmdb flatbuffers libuv secp256k1 zstd
-    git clone https://github.com/hoytech/strfry && cd strfry/
+    git clone https://github.com/nogringo/nostr-bunker-relay && cd nostr-bunker-relay/
     git submodule update --init
     gmake setup-golpe
     gmake -j4
@@ -74,7 +73,7 @@ FreeBSD has slightly different commands (warning: possibly out of date):
 macOS commands (using Homebrew):
 
     brew install pkg-config libtool openssl zlib lmdb flatbuffers secp256k1 zstd libuv perl
-    git clone https://github.com/hoytech/strfry && cd strfry/
+    git clone https://github.com/nogringo/nostr-bunker-relay && cd nostr-bunker-relay/
     git submodule update --init
     make setup-golpe
     make -j4
@@ -107,11 +106,9 @@ In order to operate, strfry needs a `strfry.conf` config file. It searches in th
 1. `/etc/strfry.conf`
 1. `./strfry.conf`
 
-The `strfry.conf` distributed in the repo shows the default values for all options. All parameters are optional, except for `db`. In fact, this is a perfectly valid `strfry.conf`:
+Start from the `strfry.conf` of this repo, which contains the NIP-46 settings. All parameters are optional except for `db`, but those you leave out get strfry's defaults, which are made for a general-purpose relay: all kinds accepted, events written to disk, and no rate limits.
 
-    db = "/path/to/db/"
-
-However, in addition to `db` these are commonly used config parameters:
+These are commonly used config parameters:
 
 * `relay.bind`: By default it only listens for connections from localhost. This is fine during development and testing, or if you are putting a reverse proxy in front of strfry, but if you want the outside world to connect directly to your relay, you should change this to `0.0.0.0` (which means any IP can connect).
 * `relay.port`: By default this is `7777`, but you may want to listen on a different port.
@@ -172,7 +169,7 @@ Optionally, you can limit the time period exported with the `--since` and `--unt
 
 If you pass the `--fried` argument to `strfry export`, then the outputed JSON lines will include `fried` elements. This is precomputed data that strfry can use to re-import these events more quickly. To take advantage of this, use the `--fried` flag on import as well.
 
-This can be especially useful for upgrading strfry to a new, incompatible database version. See the [fried exports](https://github.com/hoytech/strfry/blob/master/docs/fried.md) documentation for more details on the format.
+This can be especially useful for upgrading strfry to a new, incompatible database version. See the [fried exports](docs/fried.md) documentation for more details on the format.
 
 
 
@@ -337,22 +334,22 @@ When hosting a relay, you may not want to accept certain events. To avoid having
 
 In addition to write-policy plugins, plugins can also be used inside [strfry router](#router) to determine which events to stream up/down to other relays.
 
-See the [plugin documentation](https://github.com/hoytech/strfry/blob/master/docs/plugins.md) for details and examples.
+See the [plugin documentation](docs/plugins.md) for details and examples.
 
-See the file [docs/community.md](https://github.com/hoytech/strfry/blob/master/docs/community.md) for a list of community plugins. Please create a PR to add your own!
+See the file [docs/community.md](docs/community.md) for a list of community plugins. Please create a PR to add your own!
 
 
 
 
 ### Router
 
-If you are building a "mesh" topology of routers, or mirroring events to neighbour relays (up and/or down), you can use `strfry router`. The router system handles many streams in one process, supports pre-filtering events using nostr filters and/or [plugins](#plugins), and more. See the [router documentation](https://github.com/hoytech/strfry/blob/master/docs/router.md) for more details.
+If you are building a "mesh" topology of routers, or mirroring events to neighbour relays (up and/or down), you can use `strfry router`. The router system handles many streams in one process, supports pre-filtering events using nostr filters and/or [plugins](#plugins), and more. See the [router documentation](docs/router.md) for more details.
 
 
 
 ### Syncing
 
-The most original feature of strfry is a set reconcillation protocol based on [negentropy](https://github.com/hoytech/negentropy). This is implemented over a [nostr protocol extension](https://github.com/hoytech/strfry/blob/master/docs/negentropy.md) that allows two parties to synchronise their sets of stored messages with minimal bandwidth overhead. Negentropy can be used by both clients and relays.
+The most original feature of strfry is a set reconcillation protocol based on [negentropy](https://github.com/hoytech/negentropy). This is implemented over a [nostr protocol extension](docs/negentropy.md) that allows two parties to synchronise their sets of stored messages with minimal bandwidth overhead. Negentropy can be used by both clients and relays.
 
 The results of arbitrary nostr filter expressions can be synced. Relays can maintain BTree data-structures for pre-configured filters, improving the efficiency of commonly synced queries (such as the full DB). Whenever two parties to the sync share common subsets of identical events, then there will be significant bandwidth savings compared to downloading the full set. In addition to syncing, negentropy can also be used to compute accurate event counts for a filter across multiple relays, without having to download the entire filter results from each relay.
 
@@ -405,13 +402,13 @@ After building dictionaries, selections of events can be compressed with `strfry
 
 ## Learn More
 
-For details on strfry's architecture, see the [architecture.md](https://github.com/hoytech/strfry/blob/master/docs/architecture.md) document.
+For details on strfry's architecture, see the [architecture.md](docs/architecture.md) document.
 
-To report issues or submit pull requests, please visit the [strfry github page](https://github.com/hoytech/strfry).
+For changes to the NIP-46 features, open a pull request on [nostr-bunker-relay](https://github.com/nogringo/nostr-bunker-relay). For strfry itself, please visit the [strfry github page](https://github.com/hoytech/strfry).
 
 To chat with the strfry devs and community, please [join our telegram chat](https://t.me/strfry_users).
 
-There is a list of community contributions in [docs/community.md](https://github.com/hoytech/strfry/blob/master/docs/community.md). Please create a PR to add your own!
+There is a list of community contributions in [docs/community.md](docs/community.md). Please create a PR to add your own!
 
 
 
