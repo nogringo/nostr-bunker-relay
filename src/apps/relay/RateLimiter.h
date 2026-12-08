@@ -81,7 +81,7 @@ struct RateLimiter : NonCopyable {
     };
 
     std::mutex mutex;
-    Buckets ips, recipients;
+    Buckets ips, recipients, storedEventDownloads;
     Conversations conversations;
     uint64_t lastSweep = 0;
 
@@ -103,6 +103,7 @@ struct RateLimiter : NonCopyable {
         if (now - lastSweep > SWEEP_INTERVAL_US) {
             ips.removeFull(now);
             recipients.removeFull(now);
+            storedEventDownloads.removeFull(now);
             lastSweep = now;
         }
 
@@ -117,6 +118,13 @@ struct RateLimiter : NonCopyable {
     bool allowRequest(std::string_view ip, size_t numBytes) {
         std::lock_guard<std::mutex> lock(mutex);
         return consumeIp(ip, getCost(numBytes), sweepAndGetTime());
+    }
+
+    // Without this, a tiny REQ could trigger megabytes of stored events, over and over. This has its own
+    // budget so that a signer with lots of pending requests can still open all its subscriptions.
+    bool allowStoredEvent(std::string_view ip, size_t numBytes) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return storedEventDownloads.consume(getIpKey(ip), getCost(numBytes), cfg().relay__rateLimit__ipPerMinute, cfg().relay__rateLimit__ipBurst, sweepAndGetTime());
     }
 
     // The event's signature must have been verified, otherwise anyone could spend a signer's prepaid units

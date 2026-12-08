@@ -48,7 +48,20 @@ void RelayServer::runWriter(ThreadPool<MsgWriter>::Thread &thr) {
 
                 auto res = writePolicyPlugin.acceptEvent(plugin, plugin.empty() ? tao::json::empty_object : tao::json::from_string(msg->jsonStr), sourceType, msg->ipAddr, msg->authed, okMsg);
 
-                if (res == PluginEventSifterResult::Accept) {
+                if (res == PluginEventSifterResult::Accept && cfg().relay__remoteSigning__inMemory && PackedEventView(msg->packedStr).kind() == 24133) {
+                    auto eventIdHex = to_hex(PackedEventView(msg->packedStr).id());
+                    auto ev = remoteSigningStore.add(std::move(msg->packedStr), std::move(msg->jsonStr));
+
+                    if (ev) {
+                        tpReqMonitor.dispatchToAll([&]{ return MsgReqMonitor{MsgReqMonitor::NewRemoteSigningEvent{ev}}; });
+                        PrometheusMetrics::getInstance().writtenEventsTotal.inc();
+                        PROM_INC_EVENT_KIND("24133");
+                    } else {
+                        PrometheusMetrics::getInstance().dupEventsTotal.inc();
+                    }
+
+                    sendOKResponse(msg->connId, eventIdHex, true, ev ? "" : "duplicate: have this event");
+                } else if (res == PluginEventSifterResult::Accept) {
                     newEvents.emplace_back(std::move(msg->packedStr), std::move(msg->jsonStr), msg);
                 } else {
                     PackedEventView packed(msg->packedStr);

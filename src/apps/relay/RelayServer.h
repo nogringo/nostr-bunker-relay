@@ -22,6 +22,7 @@
 #include "PrometheusMetrics.h"
 #include "AuthSession.h"
 #include "RateLimiter.h"
+#include "RemoteSigningStore.h"
 
 
 
@@ -130,7 +131,11 @@ struct MsgReqMonitor : NonCopyable {
     struct DBChange {
     };
 
-    using Var = std::variant<NewSub, SetAuth, RemoveSub, CloseConn, DBChange>;
+    struct NewRemoteSigningEvent {
+        RemoteSigningStore::EventPtr ev;
+    };
+
+    using Var = std::variant<NewSub, SetAuth, RemoveSub, CloseConn, DBChange, NewRemoteSigningEvent>;
     Var msg;
     MsgReqMonitor(Var &&msg_) : msg(std::move(msg_)) {}
 };
@@ -178,6 +183,7 @@ struct RelayServerCtx {
 struct RelayServer {
     uS::Async *hubTrigger = nullptr;
     RateLimiter rateLimiter;
+    RemoteSigningStore remoteSigningStore;
 
     // Thread Pools
 
@@ -197,7 +203,7 @@ struct RelayServer {
     void runIngester(ThreadPool<MsgIngester>::Thread &thr);
     void ingesterProcessEvent(lmdb::txn &txn, uint64_t connId, flat_hash_map<uint64_t, AuthSession*> &connIdToAuthStatus, std::string ipAddr, secp256k1_context *secpCtx, const tao::json::value &origJson, std::vector<MsgWriter> &output);
     void ingesterProcessEvent(lmdb::txn &txn, RelayServerCtx &rsctx, uint64_t connId, std::string ipAddr, const tao::json::value &origJson, std::vector<MsgWriter> &output);
-    void ingesterProcessReq(lmdb::txn &txn, RelayServerCtx &rsctx, uint64_t connId, const tao::json::value &arr, bool countOnly, std::string &outSubIdStr);
+    void ingesterProcessReq(lmdb::txn &txn, RelayServerCtx &rsctx, uint64_t connId, const std::string &ipAddr, const tao::json::value &arr, bool countOnly, std::string &outSubIdStr);
     void ingesterProcessClose(lmdb::txn &txn, uint64_t connId, const tao::json::value &arr);
     void ingesterProcessAuth(RelayServerCtx &rsctx, uint64_t connId, const tao::json::value &eventJson);
     void ingesterProcessNegentropy(lmdb::txn &txn, RelayServerCtx &rsctx, uint64_t connId, const tao::json::value &origJson);

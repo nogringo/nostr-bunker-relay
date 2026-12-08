@@ -110,6 +110,7 @@ public:
     Counter slowClientTerminations;
     Counter rateLimitedIpTotal;
     Counter rateLimitedRecipientTotal;
+    Gauge remoteSigningStoredBytes;
 
     // AUTH metrics
     Counter authChallengesSentTotal;
@@ -179,6 +180,10 @@ public:
         out << "# TYPE strfry_rate_limited_total counter\n";
         out << "strfry_rate_limited_total{limit=\"ip\"} " << rateLimitedIpTotal.get() << "\n";
         out << "strfry_rate_limited_total{limit=\"recipient\"} " << rateLimitedRecipientTotal.get() << "\n";
+
+        out << "# HELP strfry_remote_signing_stored_bytes Memory used by relay.remoteSigning.inMemory\n";
+        out << "# TYPE strfry_remote_signing_stored_bytes gauge\n";
+        out << "strfry_remote_signing_stored_bytes " << remoteSigningStoredBytes.get() << "\n";
 
         // AUTH metrics
         out << "# HELP strfry_auth_challenges_sent_total AUTH challenges sent to clients\n";

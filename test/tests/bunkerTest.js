@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "@nostr/tools";
 import WebSocket from "ws";
 import { openWebSocket, waitForRelay, WsClient } from "../utils/websocketClient.js";
-import { addEvent, cleanDb, writeConfig } from "../utils/relay.js";
+import { addEvent, cleanDb, runStrfry, writeConfig } from "../utils/relay.js";
 import { bytesToHex, hexToBytes } from "../utils/events.js";
 import ids from "../utils/dummyIds.json" with { type: "json" };
 
@@ -117,6 +117,84 @@ const tests = {
     await publish(await connect(), event);
     const msgs = await subscribe(await connect(), inbox(otherSigner));
     expect(msgs.some((m) => m[0] === "EVENT" && m[2].id === event.id), "request not delivered");
+  },
+
+  async "nothing is written to disk"() {
+    const res = runStrfry(["--config", cfgPath, "scan", "{}"]);
+    expect(res.status === 0 && res.stdout === "", `DB is not empty: ${res.stdout.slice(0, 200)}`);
+  },
+
+  async "duplicates are only delivered once"() {
+    const target = newKey();
+    const signerConn = await connect();
+    await subscribe(signerConn, inbox(target));
+    const event = rpcEvent(app, target);
+    const client = await connect();
+    await publish(client, event);
+    const ok = await publish(client, event);
+    expect(ok[2] && ok[3].startsWith("duplicate:"), `unexpected response: ${ok}`);
+
+    const last = rpcEvent(app, target);
+    await publish(client, last);
+    const msgs = await signerConn.collectUntil((m) => m[0] === "EVENT" && m[2].id === last.id);
+    expect(msgs.length === 2, `got ${msgs.length} messages instead of 2`);
+  },
+
+  async "subscribing during a stream of events neither loses nor repeats any"() {
+    const target = newKey();
+    const events = Array.from({ length: 90 }, () => rpcEvent(app, target));
+    const publisher = await connect();
+    const conns = await Promise.all(Array.from({ length: 60 }, connect));
+
+    const received = conns.map(() => []);
+    conns.forEach((c, i) => {
+      c.ws.addEventListener("message", (ev) => {
+        const msg = JSON.parse(String(ev.data));
+        if (msg[0] === "EVENT") received[i].push(msg[2].id);
+      });
+    });
+
+    for (let i = 0; i < events.length; i++) {
+      publisher.send(["EVENT", events[i]]);
+      if (i < conns.length) conns[i].send(["REQ", "sub", inbox(target)]);
+      if (i % 5 === 0) await delay(1);
+    }
+    await delay(500);
+
+    const expected = events.map((e) => e.id).sort().join();
+    received.forEach((got, i) => {
+      expect(got.sort().join() === expected, `subscriber ${i} got ${got.length} events, ${new Set(got).size} unique`);
+    });
+  },
+
+  async "stored events respect limit and come newest first"() {
+    const target = newKey();
+    const client = await connect();
+    const events = [-30, -10, -20, 0].map((skew) => rpcEvent(app, target, { skew }));
+    for (const event of events) await publish(client, event);
+
+    const msgs = await subscribe(await connect(), { ...inbox(target), limit: 3 }, { ...inbox(target), limit: 1 });
+    const got = msgs.filter((m) => m[0] === "EVENT").map((m) => m[2].id);
+    expect(got.join() === [events[3], events[1], events[2]].map((e) => e.id).join(), `wrong events or order`);
+  },
+
+  async "one IP can't download stored events in a loop, but stays live"() {
+    const target = newKey();
+    const sender = await connectFrom("192.0.2.10");
+    for (let i = 0; i < 10; i++) await publish(sender, rpcEvent(app, target, large));
+
+    const client = await connectFrom("192.0.2.11");
+    let numEvents = 0;
+    for (let i = 0; i < 15; i++) {
+      const msgs = await subscribe(client, inbox(target));
+      expect(msgs.at(-1)[0] === "EOSE", "subscription was closed");
+      numEvents += msgs.length - 1;
+    }
+    expect(numEvents >= 80 && numEvents < 100, `downloaded ${numEvents} events`);
+
+    const event = rpcEvent(app, target);
+    await publish(sender, event);
+    await client.waitFor((m) => m[0] === "EVENT" && m[2].id === event.id);
   },
 
   async "expired request is not served, even as the last event in the DB"() {
@@ -242,6 +320,48 @@ const tests = {
   },
 };
 
+const testsWithTightLimits = {
+  async "drops the oldest events when memory is full, but keeps delivering"() {
+    const [target, watcher] = [newKey(), await connect()];
+    await subscribe(watcher, inbox(target));
+
+    const client = await connectFrom("192.0.2.20");
+    const events = Array.from({ length: 6 }, () => rpcEvent(app, target, large));
+    for (const event of events) {
+      await publish(client, event);
+      await watcher.waitFor((m) => m[0] === "EVENT" && m[2].id === event.id);
+    }
+
+    const msgs = await subscribe(await connectFrom("192.0.2.21"), inbox(target));
+    const got = msgs.filter((m) => m[0] === "EVENT").map((m) => m[2].id).sort();
+    expect(got.join() === events.slice(-3).map((e) => e.id).sort().join(), `${got.length} events left instead of the last 3`);
+  },
+
+  async "stored events expire"() {
+    const target = newKey();
+    await publish(await connect(), rpcEvent(app, target));
+    await delay(3_100);
+    const msgs = await subscribe(await connect(), inbox(target));
+    expect(msgs.length === 1 && msgs[0][0] === "EOSE", "expired event was served");
+  },
+};
+
+async function runTests(tests) {
+  let failed = 0;
+
+  for (const [name, test] of Object.entries(tests)) {
+    try {
+      await test();
+      console.log(`Pass: ${name}`);
+    } catch (e) {
+      failed++;
+      console.error(`FAIL: ${name}: ${e.message}`);
+    }
+  }
+
+  return failed;
+}
+
 async function main() {
   cleanDb(dbDir);
 
@@ -257,15 +377,14 @@ async function main() {
   try {
     await waitForRelay(wsUrl);
 
-    for (const [name, test] of Object.entries(tests)) {
-      try {
-        await test();
-        console.log(`Pass: ${name}`);
-      } catch (e) {
-        failed++;
-        console.error(`FAIL: ${name}: ${e.message}`);
-      }
-    }
+    failed += await runTests(tests);
+
+    conf = replaceSetting(conf, "maxMemoryBytes = 268435456", "maxMemoryBytes = 800000");
+    conf = replaceSetting(conf, "ephemeralEventsLifetimeSeconds = 600", "ephemeralEventsLifetimeSeconds = 3");
+    writeConfig(conf, cfgPath);
+    await delay(3_000);
+
+    failed += await runTests(testsWithTightLimits);
   } finally {
     relay.kill("SIGTERM");
     await Promise.race([new Promise((resolve) => relay.once("exit", resolve)), delay(2_000)]);

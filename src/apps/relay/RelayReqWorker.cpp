@@ -43,6 +43,18 @@ void RelayServer::runReqWorker(ThreadPool<MsgReqWorker>::Thread &thr) {
 
             sendToConn(sub.connId, tao::json::to_string(tao::json::value::array({ "COUNT", sub.subId.str(), countBody })));
         } else {
+            auto it = connIdToAuthedPubkey.find(sub.connId);
+            Bytes32 authedPubkey = it == connIdToAuthedPubkey.end() ? Bytes32() : it->second;
+
+            auto stored = remoteSigningStore.query(sub.filterGroup);
+            sub.latestRemoteSigningSeq = stored.latestSeq;
+
+            for (const auto &ev : stored.events) {
+                if (!ReadRestrictor::shouldSendToSubscriber(ev->packed(), authedPubkey)) continue;
+                if (!rateLimiter.allowStoredEvent(sub.ipAddr, ev->jsonStr.size())) break;
+                sendEvent(sub.connId, sub.subId, ev->jsonStr);
+            }
+
             PROM_INC_RELAY_MSG("EOSE");
             sendToConn(sub.connId, tao::json::to_string(tao::json::value::array({ "EOSE", sub.subId.str() })));
             tpReqMonitor.dispatch(sub.connId, MsgReqMonitor{MsgReqMonitor::NewSub{std::move(sub)}});

@@ -101,6 +101,34 @@ struct ActiveMonitors : NonCopyable {
             }
         };
 
+        forEachMonitorSet(PackedEventView(ev.buf), processMonitorSet);
+
+        if (recipients.size()) {
+            cb(std::move(recipients), ev.primaryKeyId);
+        }
+    }
+
+    // These events aren't in the DB, so they are ordered by seq instead of levId
+    RecipientList processRemoteSigningEvent(PackedEventView packed, uint64_t seq) {
+        RecipientList recipients;
+
+        forEachMonitorSet(packed, [&](MonitorSet &ms){
+            for (auto &[f, item] : ms) {
+                auto &sub = item.mon->sub;
+                if (sub.latestRemoteSigningSeq >= seq || !f->doesMatch(packed)) continue;
+
+                recipients.emplace_back(sub.connId, sub.subId);
+                sub.latestRemoteSigningSeq = seq;
+            }
+        });
+
+        return recipients;
+    }
+
+
+  private:
+    template <typename F>
+    void forEachMonitorSet(PackedEventView packed, F &&processMonitorSet) {
         // Exact-key lookup only: installLookups keys monitors by id / author / tagSpec /
         // kind string. Prior code used upper_bound + prev + equality predicate; with
         // unique btree keys that is equivalent to find() without std::function per call.
@@ -108,8 +136,6 @@ struct ActiveMonitors : NonCopyable {
             auto it = m.find(key);
             if (it != m.end()) processMonitorSet(it->second);
         };
-
-        auto packed = PackedEventView(ev.buf);
 
         lookupMonitors(allIds, Bytes32(packed.id()));
         lookupMonitors(allAuthors, Bytes32(packed.pubkey()));
@@ -122,14 +148,8 @@ struct ActiveMonitors : NonCopyable {
         lookupMonitors(allKinds, packed.kind());
 
         processMonitorSet(allOthers);
-
-        if (recipients.size()) {
-            cb(std::move(recipients), ev.primaryKeyId);
-        }
     }
 
-
-  private:
     Monitor *findMonitor(uint64_t connId, const SubId &subId) {
         auto f1 = conns.find(connId);
         if (f1 == conns.end()) return nullptr;

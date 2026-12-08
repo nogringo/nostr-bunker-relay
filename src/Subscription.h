@@ -60,6 +60,8 @@ struct Subscription : NonCopyable {
     // State
 
     uint64_t latestEventId = MAX_U64;
+    uint64_t latestRemoteSigningSeq = 0;
+    std::string ipAddr;
 };
 
 

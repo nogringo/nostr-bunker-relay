@@ -12,6 +12,8 @@ void RelayServer::runCron() {
     // Delete expired events
 
     cron.repeat(9 * 1'000'000UL, [&]{
+        remoteSigningStore.removeExpired();
+
         std::vector<uint64_t> expiredLevIds;
         uint64_t numEphemeral = 0;
         uint64_t numExpired = 0;

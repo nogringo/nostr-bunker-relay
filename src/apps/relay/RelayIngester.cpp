@@ -61,7 +61,7 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
                                     continue;
                                 }
 
-                                ingesterProcessReq(txn, rsctx, msg->connId, arr, cmd == "COUNT", subIdStr);
+                                ingesterProcessReq(txn, rsctx, msg->connId, msg->ipAddr, arr, cmd == "COUNT", subIdStr);
                             } catch (std::exception &e) {
                                 if (subIdStr.size()) sendClosedError(msg->connId, subIdStr, std::string("bad req: ") + e.what());
                                 else sendNoticeError(msg->connId, std::string("bad req: ") + e.what());
@@ -200,8 +200,8 @@ void RelayServer::ingesterProcessEvent(lmdb::txn &txn, RelayServerCtx &rsctx, ui
     }
 
     {
-        auto existing = lookupEventById(txn, packed.id());
-        if (existing) {
+        bool exists = remoteSigningStore.contains(packed.id()) || lookupEventById(txn, packed.id());
+        if (exists) {
             auto hexId = to_hex(packed.id());
             LI << "[" << connId << "] Duplicate event, skipping: " << hexId;
             sendOKResponse(connId, hexId, true, "duplicate: have this event");
@@ -210,16 +210,7 @@ void RelayServer::ingesterProcessEvent(lmdb::txn &txn, RelayServerCtx &rsctx, ui
     }
 
     if (packed.kind() == 24133) {
-        std::vector<Bytes32> recipients;
-
-        packed.foreachTag([&](char tagName, std::string_view tagVal){
-            if (tagName == 'p') recipients.emplace_back(tagVal);
-            return true;
-        });
-
-        if (recipients.size() != 1) throw herr("NIP-46 events must have exactly one p tag");
-
-        auto verdict = rateLimiter.allowRemoteSigningEvent(ipAddr, packed.pubkey(), recipients[0], jsonStr.size());
+        auto verdict = rateLimiter.allowRemoteSigningEvent(ipAddr, packed.pubkey(), getRemoteSigningRecipient(packed), jsonStr.size());
 
         if (verdict == RateLimiter::Verdict::IpLimited) {
             PrometheusMetrics::getInstance().rateLimitedIpTotal.inc();
@@ -239,7 +230,7 @@ void RelayServer::ingesterProcessEvent(lmdb::txn &txn, RelayServerCtx &rsctx, ui
     output.emplace_back(MsgWriter{MsgWriter::AddEvent{connId, std::move(ipAddr), std::move(packedStr), std::move(jsonStr), authedPubkey}});
 }
 
-void RelayServer::ingesterProcessReq(lmdb::txn &txn, RelayServerCtx &rsctx, uint64_t connId, const tao::json::value &arr, bool countOnly, std::string &outSubIdStr) {
+void RelayServer::ingesterProcessReq(lmdb::txn &txn, RelayServerCtx &rsctx, uint64_t connId, const std::string &ipAddr, const tao::json::value &arr, bool countOnly, std::string &outSubIdStr) {
     if (arr.get_array().size() < 2 + 1) throw herr("arr too small");
     outSubIdStr = jsonGetString(arr[1], "subscription id was not a string");
     if (arr.get_array().size() > 2 + cfg().relay__maxReqFilterSize) throw herr("arr too big");
@@ -297,6 +288,7 @@ void RelayServer::ingesterProcessReq(lmdb::txn &txn, RelayServerCtx &rsctx, uint
     }
 
     Subscription sub(connId, outSubIdStr, std::move(filterGroup), countOnly);
+    sub.ipAddr = ipAddr;
 
     tpReqWorker.dispatch(connId, MsgReqWorker{MsgReqWorker::NewSub{std::move(sub)}});
 }

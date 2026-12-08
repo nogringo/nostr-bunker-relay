@@ -92,6 +92,13 @@ config:
     desc: "Per-connection cap on unsent outbound bytes buffered inside the websocket library (0 = unlimited). Default 33554432 (32 MiB) aligns with worst-case outbound for one maximal filter under default maxFilterLimit * maxEventSize. Connections exceeding this are terminated to bound memory used by slow/stalled clients."
     default: 33554432
 
+  - name: relay__remoteSigning__inMemory
+    desc: "Keep NIP-46 events (kind 24133) in memory instead of writing them to the DB. Faster, and leaves no trace on disk of who talks to whom. Pending requests are lost on restart"
+    default: false
+  - name: relay__remoteSigning__maxMemoryBytes
+    desc: "When NIP-46 events use more memory than this, the oldest ones are dropped. Doesn't affect live delivery"
+    default: 268435456
+
   - name: relay__rateLimit__ipPerMinute
     desc: "Messages (EVENT/REQ/COUNT) accepted per minute from an IPv4 address or IPv6 /64, counted in units of 4 KiB. Responses to NIP-46 requests are free (0 = unlimited)"
     default: 0
