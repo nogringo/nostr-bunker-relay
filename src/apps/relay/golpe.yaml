@@ -93,7 +93,7 @@ config:
     default: 33554432
 
   - name: relay__remoteSigning__inMemory
-    desc: "Keep NIP-46 events (kind 24133) in memory instead of writing them to the DB. Faster, and leaves no trace on disk of who talks to whom. Pending requests are lost on restart"
+    desc: "Keep NIP-46 events (kind 24133) in memory instead of writing them to the DB. Faster, and leaves no trace on disk of who talks to whom. Pending requests are lost on restart, and processes sharing a port don't see each other's events"
     default: false
   - name: relay__remoteSigning__maxMemoryBytes
     desc: "When NIP-46 events use more memory than this, the oldest ones are dropped. Doesn't affect live delivery"

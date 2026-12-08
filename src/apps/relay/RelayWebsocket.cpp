@@ -66,6 +66,7 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
 
     uint64_t nextConnectionId = 1;
     bool gracefulShutdown = false;
+    bool exitWhenEmpty = false;
     uint64_t serverStart = ::time(nullptr);
 
     std::string tempBuf;
@@ -328,7 +329,7 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
 
         PrometheusMetrics::getInstance().activeConnections.dec();
 
-        if (gracefulShutdown) {
+        if (exitWhenEmpty) {
             LI << "Graceful shutdown in progress: " << connIdToConnection.size() << " connections remaining";
             if (connIdToConnection.size() == 0) {
                 LW << "All connections closed, shutting down";
@@ -452,9 +453,26 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
                     doSend(item.connId, std::string_view(p, 13 + subIdSv.size() + msg->evJson.size()), uWS::OpCode::TEXT);
                 }
             } else if (std::get_if<MsgWebsocket::GracefulShutdown>(&newMsg.msg)) {
-                LW << "Initiating graceful shutdown: " << connIdToConnection.size() << " connections remaining";
+                if (gracefulShutdown) continue;
                 gracefulShutdown = true;
-                hubGroup->stopListening();
+
+                LW << "Initiating graceful shutdown: " << connIdToConnection.size() << " connections remaining";
+
+                if (cfg().relay__remoteSigning__inMemory) {
+                    // The new process can't see our NIP-46 events, nor we its own. A signer that stayed
+                    // here would miss all requests from clients that are already there.
+                    std::string reason = "relay is restarting, please reconnect";
+                    hubGroup->close(1012, reason.data(), reason.size());
+
+                    auto *timer = new uS::Timer(hub.getLoop());
+                    timer->start([](uS::Timer *){
+                        LW << "Connections closed, shutting down";
+                        ::exit(0);
+                    }, 3'000, 0); // time to flush responses that are still queued
+                } else {
+                    exitWhenEmpty = true;
+                    hubGroup->stopListening();
+                }
             }
         }
     };

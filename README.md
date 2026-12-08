@@ -324,6 +324,12 @@ So, the typical flow for a zero downtime restart is:
 
   Now only the new strfry instance will be accepting connections. The old one will exit once all its connections have been closed.
 
+With `relay.remoteSigning.inMemory` (enabled in the `strfry.conf` of this repo), NIP-46 events are not shared between processes: a signer connected to the old instance would never see requests sent to the new one. So in this mode the old instance doesn't wait. On `SIGUSR1` it closes all its connections with code 1012 (service restart), and exits 3 seconds later. Clients can reconnect immediately since the new instance is already listening, but:
+
+* Send `SIGUSR1` as soon as the new instance has started, because until then clients and signers can end up on different instances.
+* Requests waiting for an offline signer are lost, as with a normal restart.
+* Don't run several instances permanently on the same port, or behind a load balancer.
+
 
 ### Plugins
 

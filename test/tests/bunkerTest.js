@@ -469,6 +469,57 @@ const testsUnderPressure = {
   },
 };
 
+// uWS only shares a port between processes on Linux
+const canSharePort = process.platform === "linux";
+
+async function testRestart() {
+  const oldRelay = await startRelay();
+  const oldExit = new Promise((resolve) => oldRelay.once("exit", resolve));
+  let newRelay;
+
+  try {
+    const signerConn = await connect();
+    await subscribe(signerConn, { ...inbox(signer), limit: 0 });
+    const closeCode = new Promise((resolve) => signerConn.ws.addEventListener("close", (ev) => resolve(ev.code)));
+
+    if (canSharePort) newRelay = await startRelay();
+    oldRelay.kill("SIGUSR1");
+    oldRelay.kill("SIGUSR1");
+
+    const code = await Promise.race([closeCode, delay(2_000)]);
+    expect(code === 1012, `signer still on the old relay, or closed with another code (${code})`);
+
+    if (!canSharePort) {
+      await Promise.race([oldExit, delay(6_000)]);
+      newRelay = await startRelay();
+    }
+
+    const reconnected = await connect();
+    await subscribe(reconnected, { ...inbox(signer), limit: 0 });
+    const event = rpcEvent(app, signer);
+    await publish(await connect(), event);
+    await reconnected.waitFor((m) => m[0] === "EVENT" && m[2].id === event.id);
+
+    expect((await Promise.race([oldExit, delay(6_000, "timeout")])) === 0, "old relay didn't exit cleanly");
+  } finally {
+    oldRelay.kill("SIGKILL");
+    newRelay?.kill("SIGKILL");
+  }
+}
+
+async function startRelay() {
+  const relay = spawn("./strfry", ["--config", cfgPath, "relay"], { stdio: ["ignore", "ignore", "pipe"] });
+  let logs = "";
+  await new Promise((resolve, reject) => {
+    relay.stderr.on("data", (d) => {
+      logs = (logs + d).slice(-5_000);
+      if (logs.includes("Started websocket server")) resolve();
+    });
+    relay.once("exit", () => reject(new Error(`relay did not start: ${logs}`)));
+  });
+  return relay;
+}
+
 async function waitForNoBacklog() {
   for (let i = 0; i < 50 && (await pendingOutbound()) !== 0; i++) await delay(100);
   const left = await pendingOutbound();
@@ -527,6 +578,8 @@ async function main() {
     relay.kill("SIGTERM");
     await Promise.race([new Promise((resolve) => relay.once("exit", resolve)), delay(2_000)]);
   }
+
+  failed += await runTests({ "graceful restart moves everyone to the new relay": testRestart });
 
   process.exit(failed ? 1 : 0);
 }
