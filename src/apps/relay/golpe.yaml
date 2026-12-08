@@ -112,6 +112,10 @@ config:
     desc: "How many units from strangers a recipient can get at once"
     default: 1000
 
+  - name: relay__maxTotalPendingOutboundBytes
+    desc: "Cap on the sum of unsent outbound bytes across all connections (0 = unlimited). When exceeded, connections that are not draining are terminated. Backstops many slow clients that each stay under maxPendingOutboundBytes"
+    default: 0
+
   - name: relay__writePolicy__allowedKinds
     desc: "Comma-separated list of event kinds that clients can publish (empty = all allowed)"
     default: ""

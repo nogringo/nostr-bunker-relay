@@ -40,6 +40,8 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
             uint64_t pendingOutbound = 0;
         } stats;
 
+        uint64_t *totalPending = nullptr; // sum of pendingOutbound across all connections
+
         Connection(uWS::WebSocket<uWS::SERVER> *p, uint64_t connId_)
             : websocket(p), connId(connId_), connectedTimestamp(hoytech::curr_time_us()) { }
         Connection(const Connection &) = delete;
@@ -49,6 +51,7 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
     uWS::Hub hub;
     uWS::Group<uWS::SERVER> *hubGroup = nullptr;
     flat_hash_map<uint64_t, Connection*> connIdToConnection;
+    uint64_t totalPendingOutbound = 0;
     uint64_t nextConnectionId = 1;
     bool gracefulShutdown = false;
     uint64_t serverStart = ::time(nullptr);
@@ -258,6 +261,7 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
         uint64_t connId = nextConnectionId++;
 
         Connection *c = new Connection(ws, connId);
+        c->totalPending = &totalPendingOutbound;
 
         if (cfg().relay__realIpHeader.size()) {
             auto header = req.getHeader(cfg().relay__realIpHeader.c_str()).toString(); // not string_view: parseIP needs trailing 0 byte
@@ -304,6 +308,11 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
 
         tpIngester.dispatch(connId, MsgIngester{MsgIngester::CloseConn{connId}});
 
+        // The teardown drain runs our send callback with ws==nullptr (skipped), so reconcile
+        // this connection's still-queued bytes out of the global total here instead.
+        if (totalPendingOutbound >= c->stats.pendingOutbound) totalPendingOutbound -= c->stats.pendingOutbound;
+        else totalPendingOutbound = 0;
+
         connIdToConnection.erase(connId);
         delete c;
 
@@ -336,6 +345,21 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
             if (it == connIdToConnection.end()) return;
             auto &c = *it->second;
 
+            // Global back-pressure: when the outbound backlog summed over all connections exceeds
+            // the cap, shed whichever backlogged connection we are about to send to. Honest readers
+            // drain to ~0 and are spared; readers that let the fan-out pile up are terminated first.
+            // This backstops many slow clients that each stay under maxPendingOutboundBytes. Same
+            // teardown contract as the per-connection cap below: c is dangling after terminate().
+            const uint64_t maxTotalPending = cfg().relay__maxTotalPendingOutboundBytes;
+            if (maxTotalPending > 0 && totalPendingOutbound > maxTotalPending && c.stats.pendingOutbound > 0) {
+                LW << "[" << c.connId << "] Global outbound backlog " << renderSize(totalPendingOutbound)
+                   << " exceeds relay.maxTotalPendingOutboundBytes " << renderSize(maxTotalPending)
+                   << ", terminating slow client (pending " << renderSize(c.stats.pendingOutbound) << ")";
+                PrometheusMetrics::getInstance().slowClientTerminations.inc();
+                c.websocket->terminate();
+                return;
+            }
+
             // Track bytes still inside uWS's outbound path (either queued or
             // partially sent). Increment before send(), decrement in the
             // completion callback. The payload size is smuggled through the
@@ -343,6 +367,7 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
             // decays to a plain function pointer.
             const size_t payloadSize = payload.size();
             c.stats.pendingOutbound += payloadSize;
+            totalPendingOutbound += payloadSize;
 
             size_t compressedSize;
 
@@ -359,6 +384,7 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
                 auto *conn = static_cast<Connection*>(ws->getUserData());
                 if (!conn) return;
                 conn->stats.pendingOutbound -= reinterpret_cast<uintptr_t>(data);
+                if (conn->totalPending) *conn->totalPending -= reinterpret_cast<uintptr_t>(data);
             };
             c.websocket->send(payload.data(), payloadSize, opCode, cb,
                               reinterpret_cast<void*>(static_cast<uintptr_t>(payloadSize)),

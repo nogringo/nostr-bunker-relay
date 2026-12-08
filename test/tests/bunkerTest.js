@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "@nostr/tools";
@@ -17,6 +18,20 @@ const dbDir = path.join(workDir, "db");
 const cfgPath = path.join(workDir, "bunker.conf");
 const port = 40554;
 const wsUrl = `ws://127.0.0.1:${port}`;
+let relayPid = null;
+
+async function slowClientTerminations() {
+  const text = await (await fetch(`http://127.0.0.1:${port}/metrics`)).text();
+  return Number(text.match(/strfry_slow_client_terminations_total (\d+)/)[1]);
+}
+
+function relayRssMB() {
+  try {
+    return Math.round(Number(execSync(`ps -o rss= -p ${relayPid}`)) / 1024);
+  } catch {
+    return 0;
+  }
+}
 
 const [app, signer, otherSigner] = ids;
 const sleepingSigner = { pub: "ab".repeat(32) };
@@ -346,6 +361,47 @@ const testsWithTightLimits = {
   },
 };
 
+const testsUnderPressure = {
+  async "a fan-out flood of paused readers stays bounded and doesn't disturb others"() {
+    const [v, w] = [newKey(), newKey()];
+    const victimIn = await connectFrom("203.0.113.1");
+    const victimOut = await connectFrom("203.0.113.2");
+    await subscribe(victimIn, inbox(w));
+
+    const evil = newKey().pub;
+    const attackers = await Promise.all(
+      Array.from({ length: 30 }, () => connectFrom("203.0.113.9")),
+    );
+    for (const a of attackers) a.send(["REQ", "s", { ...inbox({ pub: evil }), limit: 0 }]);
+    await delay(200);
+    for (const a of attackers) a.ws._socket.pause();
+
+    const terminationsBefore = await slowClientTerminations();
+    const baseline = relayRssMB();
+    let peak = baseline;
+    const sender = await connectFrom("203.0.113.10");
+    for (let i = 0; i < 80; i++) {
+      sender.send(["EVENT", finalizeEvent({ kind: 24133, created_at: now(), tags: [["p", evil]], content: "x".repeat(60_000) + i }, hexToBytes(app.sec))]);
+      if (i % 4 === 0) {
+        await delay(20);
+        peak = Math.max(peak, relayRssMB());
+      }
+    }
+    await delay(500);
+    peak = Math.max(peak, relayRssMB());
+
+    expect(peak - baseline < 300, `relay grew by ${peak - baseline}MB under the flood`);
+    expect((await slowClientTerminations()) > terminationsBefore, "the global cap never shed a backlogged reader");
+
+    const ping = rpcEvent(v, w);
+    await publish(victimOut, ping);
+    await victimIn.waitFor((m) => m[0] === "EVENT" && m[2].id === ping.id);
+
+    const probe = await connect();
+    expect((await subscribe(probe, inbox(newKey()))).at(-1)[0] === "EOSE", "relay stopped answering");
+  },
+};
+
 async function runTests(tests) {
   let failed = 0;
 
@@ -372,6 +428,7 @@ async function main() {
   writeConfig(conf, cfgPath);
 
   const relay = spawn("./strfry", ["--config", cfgPath, "relay"], { stdio: "ignore" });
+  relayPid = relay.pid;
   let failed = 0;
 
   try {
@@ -385,6 +442,14 @@ async function main() {
     await delay(3_000);
 
     failed += await runTests(testsWithTightLimits);
+
+    conf = replaceSetting(conf, "maxTotalPendingOutboundBytes = 268435456", "maxTotalPendingOutboundBytes = 2097152");
+    conf = replaceSetting(conf, "maxMemoryBytes = 800000", "maxMemoryBytes = 268435456");
+    conf = replaceSetting(conf, "ephemeralEventsLifetimeSeconds = 3", "ephemeralEventsLifetimeSeconds = 600");
+    writeConfig(conf, cfgPath);
+    await delay(3_000);
+
+    failed += await runTests(testsUnderPressure);
   } finally {
     relay.kill("SIGTERM");
     await Promise.race([new Promise((resolve) => relay.once("exit", resolve)), delay(2_000)]);
