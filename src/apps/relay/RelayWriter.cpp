@@ -1,5 +1,6 @@
 #include "RelayServer.h"
 
+#include "EventUtils.h"
 #include "PluginEventSifter.h"
 #include "PrometheusMetrics.h"
 
@@ -11,7 +12,8 @@ void RelayServer::runWriter(ThreadPool<MsgWriter>::Thread &thr) {
     while(1) {
         auto newMsgs = thr.inbox.pop_all();
 
-        // Filter out messages from already closed sockets
+        // Filter out messages from already closed sockets, except ephemeral events:
+        // NIP-46 clients often disconnect right after publishing (page navigation, app switch)
 
         {
             flat_hash_set<uint64_t> closedConns;
@@ -25,7 +27,8 @@ void RelayServer::runWriter(ThreadPool<MsgWriter>::Thread &thr) {
 
                 for (auto &newMsg : newMsgs) {
                     if (auto msg = std::get_if<MsgWriter::AddEvent>(&newMsg.msg)) {
-                        if (!closedConns.contains(msg->connId)) newMsgsFiltered.emplace_back(std::move(newMsg));
+                        bool isEphemeral = isEphemeralKind(PackedEventView(msg->packedStr).kind());
+                        if (isEphemeral || !closedConns.contains(msg->connId)) newMsgsFiltered.emplace_back(std::move(newMsg));
                     }
                 }
 
@@ -67,6 +70,8 @@ void RelayServer::runWriter(ThreadPool<MsgWriter>::Thread &thr) {
             auto txn = env.txn_rw();
             writeEvents(txn, neFilterCache, newEvents);
             txn.commit();
+            // The DB file watcher is debounced, so notify directly to keep live delivery fast
+            tpReqMonitor.dispatchToAll([]{ return MsgReqMonitor{MsgReqMonitor::DBChange{}}; });
             auto t1 = std::chrono::steady_clock::now();
             auto us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
             PrometheusMetrics::getInstance().writeTimeUs.inc(us);

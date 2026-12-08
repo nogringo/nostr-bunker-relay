@@ -38,7 +38,7 @@ While you wait for your server to provision, go to your DNS provider and point a
         sudo apt update
 
         # Download strfry
-        git clone https://github.com/hoytech/strfry.git
+        git clone https://github.com/nogringo/nostr-bunker-relay.git strfry
         cd strfry
 
         # Install complication dependencies
@@ -84,9 +84,13 @@ Note, at this point your nginx will just try to pass all connections to a nonexi
 
 Note here you'll use the DNS name you configured above
 
+        limit_conn_zone $binary_remote_addr zone=perip:10m;
+
         server{
             server_name relay.yourdomain.com;
+            limit_conn perip 200;
             location / {
+                proxy_set_header X-Real-IP $remote_addr;
                 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
                 proxy_set_header Host $host;
                 proxy_pass http://127.0.0.1:7777;
@@ -94,6 +98,16 @@ Note here you'll use the DNS name you configured above
                 proxy_set_header Upgrade $http_upgrade;
                 proxy_set_header Connection "upgrade";
             }
+        }
+
+The `X-Real-IP` line is required: strfry applies `relay.rateLimit` per client IP, and without this header all clients would share the budget of the proxy. If you use another reverse proxy, make sure it overwrites `X-Real-IP` instead of passing on the value sent by the client.
+
+Signers stay connected all the time, and each one uses two nginx connections (client and upstream). Raise the limits in `/etc/nginx/nginx.conf`, otherwise a few hundred users are enough to fill them:
+
+        worker_rlimit_nofile 65536;
+
+        events {
+            worker_connections 32768;
         }
 
 ### Install strfry.conf

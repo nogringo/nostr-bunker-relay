@@ -108,6 +108,8 @@ public:
     // Connection tracking
     Gauge activeConnections;
     Counter slowClientTerminations;
+    Counter rateLimitedIpTotal;
+    Counter rateLimitedRecipientTotal;
 
     // AUTH metrics
     Counter authChallengesSentTotal;
@@ -172,6 +174,11 @@ public:
         out << "# HELP strfry_slow_client_terminations_total Connections closed for exceeding relay.maxPendingOutboundBytes\n";
         out << "# TYPE strfry_slow_client_terminations_total counter\n";
         out << "strfry_slow_client_terminations_total " << slowClientTerminations.get() << "\n";
+
+        out << "# HELP strfry_rate_limited_total Messages rejected by relay.rateLimit\n";
+        out << "# TYPE strfry_rate_limited_total counter\n";
+        out << "strfry_rate_limited_total{limit=\"ip\"} " << rateLimitedIpTotal.get() << "\n";
+        out << "strfry_rate_limited_total{limit=\"recipient\"} " << rateLimitedRecipientTotal.get() << "\n";
 
         // AUTH metrics
         out << "# HELP strfry_auth_challenges_sent_total AUTH challenges sent to clients\n";

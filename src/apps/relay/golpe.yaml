@@ -92,6 +92,22 @@ config:
     desc: "Per-connection cap on unsent outbound bytes buffered inside the websocket library (0 = unlimited). Default 33554432 (32 MiB) aligns with worst-case outbound for one maximal filter under default maxFilterLimit * maxEventSize. Connections exceeding this are terminated to bound memory used by slow/stalled clients."
     default: 33554432
 
+  - name: relay__rateLimit__ipPerMinute
+    desc: "Messages (EVENT/REQ/COUNT) accepted per minute from an IPv4 address or IPv6 /64, counted in units of 4 KiB. Responses to NIP-46 requests are free (0 = unlimited)"
+    default: 0
+  - name: relay__rateLimit__ipBurst
+    desc: "How many units an IP that has been idle can send at once"
+    default: 5000
+  - name: relay__rateLimit__strangersPerMinute
+    desc: "NIP-46 messages accepted per minute for a given recipient from keys it hasn't written to recently, counted in units of 4 KiB (0 = unlimited)"
+    default: 0
+  - name: relay__rateLimit__strangersBurst
+    desc: "How many units from strangers a recipient can get at once"
+    default: 1000
+
+  - name: relay__writePolicy__allowedKinds
+    desc: "Comma-separated list of event kinds that clients can publish (empty = all allowed)"
+    default: ""
   - name: relay__writePolicy__plugin
     desc: "If non-empty, path to an executable script that implements the writePolicy plugin logic"
     default: ""
@@ -166,3 +182,6 @@ config:
   - name: relay__filterValidation__requireAuthorOrTag
     desc: "Require at least one author, p tag, or e tag in each filter"
     default: false
+  - name: relay__filterValidation__maxAuthorOrTagValues
+    desc: "Maximum number of authors, p tags, or e tags that satisfies requireAuthorOrTag"
+    default: 1

@@ -25,6 +25,12 @@ node "./test/tests/readRestrictTest.js" \
   && pass "./test/tests/readRestrictTest.js" \
   || fail "./test/tests/readRestrictTest.js failed"
 
+info "running bunker (NIP-46) tests..."
+
+node "./test/tests/bunkerTest.js" \
+  && pass "./test/tests/bunkerTest.js" \
+  || fail "./test/tests/bunkerTest.js failed"
+
 info "Seeding events..."
 
 perl "./test/utils/generate-seed-data.pl" -o - | ./strfry --config ./test/cfgs/test.conf import --no-verify

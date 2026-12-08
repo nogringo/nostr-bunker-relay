@@ -340,24 +340,39 @@ struct FilterValidator : NonCopyable {
             }
 
             if (cfg().relay__filterValidation__requireAuthorOrTag) {
-                bool hasValidAuthor = filter.authors && filter.authors->size() == 1;
+                auto isValidSize = [](size_t n){ return n >= 1 && n <= cfg().relay__filterValidation__maxAuthorOrTagValues; };
+                bool hasValidAuthor = filter.authors && isValidSize(filter.authors->size());
                 bool hasValidPTag = false;
                 bool hasValidETag = false;
 
                 auto pTagIt = filter.tags.find('p');
                 if (pTagIt != filter.tags.end()) {
-                    hasValidPTag = pTagIt->second.size() == 1;
+                    hasValidPTag = isValidSize(pTagIt->second.size());
                 }
 
                 auto eTagIt = filter.tags.find('e');
                 if (eTagIt != filter.tags.end()) {
-                    hasValidETag = eTagIt->second.size() == 1;
+                    hasValidETag = isValidSize(eTagIt->second.size());
                 }
 
                 if (!hasValidAuthor && !hasValidPTag && !hasValidETag) {
-                    throw herr("filter must have exactly one author, p tag, or e tag");
+                    throw herr("filter must have between 1 and ", cfg().relay__filterValidation__maxAuthorOrTagValues, " authors, p tags, or e tags");
                 }
             }
         }
+    }
+};
+
+struct WriteKindFilter : NonCopyable {
+    uint64_t configVer = 0;
+    flat_hash_set<uint64_t> allowedKinds;
+
+    bool isAllowed(uint64_t kind) {
+        if (configVer != cfg().version()) {
+            parseCommaSeparatedKinds(cfg().relay__writePolicy__allowedKinds, allowedKinds);
+            configVer = cfg().version();
+        }
+
+        return allowedKinds.empty() || allowedKinds.contains(kind);
     }
 };

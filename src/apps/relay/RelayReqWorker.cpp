@@ -13,6 +13,11 @@ void RelayServer::runReqWorker(ThreadPool<MsgReqWorker>::Thread &thr) {
         auto it = connIdToAuthedPubkey.find(sub.connId);
         auto ev = lookupEventByLevId(txn, levId);
         PackedEventView packed(ev.buf);
+
+        // Cron can't delete the most recent event, so an idle relay would serve a stale one forever
+        bool isEphemeral = packed.expiration() == 1;
+        if (isEphemeral && packed.created_at() + cfg().events__ephemeralEventsLifetimeSeconds <= hoytech::curr_time_s()) return;
+
         Bytes32 subscriberAuthedPubkey = it == connIdToAuthedPubkey.end() ? Bytes32() : it->second;
         if (!ReadRestrictor::shouldSendToSubscriber(packed, subscriberAuthedPubkey)) {
             return; 

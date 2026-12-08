@@ -55,6 +55,12 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
                             std::string subIdStr;
 
                             try {
+                                if (!rateLimiter.allowRequest(msg->ipAddr, msg->payload.size())) {
+                                    PrometheusMetrics::getInstance().rateLimitedIpTotal.inc();
+                                    sendClosedError(msg->connId, jsonGetString(arr[1], "subscription id was not a string"), "rate-limited: too many messages from your IP");
+                                    continue;
+                                }
+
                                 ingesterProcessReq(txn, rsctx, msg->connId, arr, cmd == "COUNT", subIdStr);
                             } catch (std::exception &e) {
                                 if (subIdStr.size()) sendClosedError(msg->connId, subIdStr, std::string("bad req: ") + e.what());
@@ -115,6 +121,11 @@ void RelayServer::ingesterProcessEvent(lmdb::txn &txn, RelayServerCtx &rsctx, ui
 
     PackedEventView packed(packedStr);
     Bytes32 authedPubkey;
+
+    if (!rsctx.writeKindFilter.isAllowed(packed.kind())) {
+        sendOKResponse(connId, to_hex(packed.id()), false, "blocked: event kind not accepted by this relay");
+        return;
+    }
 
     {
         // discard reposts that embed protected events
@@ -196,6 +207,33 @@ void RelayServer::ingesterProcessEvent(lmdb::txn &txn, RelayServerCtx &rsctx, ui
             sendOKResponse(connId, hexId, true, "duplicate: have this event");
             return;
         }
+    }
+
+    if (packed.kind() == 24133) {
+        std::vector<Bytes32> recipients;
+
+        packed.foreachTag([&](char tagName, std::string_view tagVal){
+            if (tagName == 'p') recipients.emplace_back(tagVal);
+            return true;
+        });
+
+        if (recipients.size() != 1) throw herr("NIP-46 events must have exactly one p tag");
+
+        auto verdict = rateLimiter.allowRemoteSigningEvent(ipAddr, packed.pubkey(), recipients[0], jsonStr.size());
+
+        if (verdict == RateLimiter::Verdict::IpLimited) {
+            PrometheusMetrics::getInstance().rateLimitedIpTotal.inc();
+            sendOKResponse(connId, to_hex(packed.id()), false, "rate-limited: too many messages from your IP");
+            return;
+        } else if (verdict == RateLimiter::Verdict::RecipientLimited) {
+            PrometheusMetrics::getInstance().rateLimitedRecipientTotal.inc();
+            sendOKResponse(connId, to_hex(packed.id()), false, "rate-limited: recipient is getting too many messages from unknown keys");
+            return;
+        }
+    } else if (!rateLimiter.allowRequest(ipAddr, jsonStr.size())) {
+        PrometheusMetrics::getInstance().rateLimitedIpTotal.inc();
+        sendOKResponse(connId, to_hex(packed.id()), false, "rate-limited: too many messages from your IP");
+        return;
     }
 
     output.emplace_back(MsgWriter{MsgWriter::AddEvent{connId, std::move(ipAddr), std::move(packedStr), std::move(jsonStr), authedPubkey}});

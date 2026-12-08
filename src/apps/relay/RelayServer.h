@@ -21,6 +21,7 @@
 #include "Decompressor.h"
 #include "PrometheusMetrics.h"
 #include "AuthSession.h"
+#include "RateLimiter.h"
 
 
 
@@ -169,12 +170,14 @@ struct MsgNegentropy : NonCopyable {
 struct RelayServerCtx {
     secp256k1_context *secpCtx = secp256k1_context_create(SECP256K1_CONTEXT_VERIFY);
     FilterValidator filterValidator;
+    WriteKindFilter writeKindFilter;
     SessionToken::Generator challengeGenerator;
     flat_hash_map<uint64_t, AuthSession> connIdToAuthSession;
 };
 
 struct RelayServer {
     uS::Async *hubTrigger = nullptr;
+    RateLimiter rateLimiter;
 
     // Thread Pools
 
@@ -255,7 +258,7 @@ struct RelayServer {
     void sendClosedError(uint64_t connId, const std::string &subId, std::string &&payload) {
         PROM_INC_RELAY_MSG("CLOSED");
         LI << "sending closed to [" << connId << "]: " << payload;
-        auto reply = tao::json::value::array({ "CLOSED", subId, std::string("ERROR: ") + payload });
+        auto reply = tao::json::value::array({ "CLOSED", subId, payload });
         tpWebsocket.dispatch(0, MsgWebsocket{MsgWebsocket::Send{connId, std::move(tao::json::to_string(reply))}});
         hubTrigger->send();
     }
