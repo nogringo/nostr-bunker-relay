@@ -3,6 +3,10 @@
 #include "ReadRestrictor.h"
 
 
+static std::string getEventIdForReply(const tao::json::value &event) {
+    return event.is_object() && event.at("id").is_string() ? event.at("id").get_string() : "?";
+}
+
 void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
     RelayServerCtx rsctx;
 
@@ -15,6 +19,16 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
 
         for (auto &newMsg : newMsgs) {
             if (auto msg = std::get_if<MsgIngester::ClientMessage>(&newMsg.msg)) {
+                auto rejectWithNotice = [&](std::string &&reason){
+                    if (rateLimiter.hasTooManyRejections(msg->ipAddr)) {
+                        PrometheusMetrics::getInstance().rateLimitedIpTotal.inc();
+                        return;
+                    }
+
+                    rateLimiter.addRejection(msg->ipAddr, msg->payload.size());
+                    sendNoticeError(msg->connId, std::move(reason));
+                };
+
                 try {
                     if (msg->payload.starts_with('[')) {
                         auto payload = tao::json::from_string(msg->payload);
@@ -26,17 +40,25 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
 
                         auto &cmd = jsonGetString(arr[0], "first element not a command like REQ");
 
-                        if (cmd == "EVENT") {
+                        if ((cmd == "EVENT" || cmd == "AUTH") && rateLimiter.hasTooManyRejections(msg->ipAddr)) {
+                            PROM_INC_CLIENT_MSG(cmd);
+                            PrometheusMetrics::getInstance().rateLimitedIpTotal.inc();
+                            sendOKResponse(msg->connId, getEventIdForReply(arr[1]), false, "rate-limited: too many rejected messages from your IP");
+                        } else if (cmd == "EVENT") {
                             PROM_INC_CLIENT_MSG(cmd);
                             if (cfg().relay__logging__dumpInEvents) LI << "[" << msg->connId << "] dumpInEvent: " << msg->payload; 
+
+                            size_t numAccepted = writerMsgs.size();
 
                             try {
                                 ingesterProcessEvent(txn, rsctx, msg->connId, msg->ipAddr, arr[1], writerMsgs);
                             } catch (std::exception &e) {
-                                sendOKResponse(msg->connId, arr[1].is_object() && arr[1].at("id").is_string() ? arr[1].at("id").get_string() : "?",
+                                sendOKResponse(msg->connId, getEventIdForReply(arr[1]),
                                                false, std::string("invalid: ") + e.what());
                                 if (cfg().relay__logging__invalidEvents) LI << "Rejected invalid event: " << e.what();
                             }
+
+                            if (writerMsgs.size() == numAccepted) rateLimiter.addRejection(msg->ipAddr, msg->payload.size());
                         } else if (cmd == "AUTH") {
                             PROM_INC_CLIENT_MSG(cmd);
                             if (cfg().relay__logging__dumpInAll) LI << "[" << msg->connId << "] dumpInAuth: " << msg->payload;
@@ -45,8 +67,9 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
                                 ingesterProcessAuth(rsctx, msg->connId, arr[1]);
                             } catch (std::exception &e) {
                                 PrometheusMetrics::getInstance().authFailureTotal.inc();
-                                sendOKResponse(msg->connId, arr[1].is_object() && arr[1].at("id").is_string() ? arr[1].at("id").get_string() : "?",
+                                sendOKResponse(msg->connId, getEventIdForReply(arr[1]),
                                                false, std::string("error: ") + e.what());
+                                rateLimiter.addRejection(msg->ipAddr, msg->payload.size());
                             }
                         } else if (cmd == "REQ" || cmd == "COUNT") {
                             PROM_INC_CLIENT_MSG(cmd);
@@ -57,7 +80,7 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
                             try {
                                 if (!rateLimiter.allowRequest(msg->ipAddr, msg->payload.size())) {
                                     PrometheusMetrics::getInstance().rateLimitedIpTotal.inc();
-                                    sendClosedError(msg->connId, jsonGetString(arr[1], "subscription id was not a string"), "rate-limited: too many messages from your IP");
+                                    if (arr[1].is_string()) sendClosedRateLimited(msg->connId, arr[1].get_string());
                                     continue;
                                 }
 
@@ -73,7 +96,7 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
                             try {
                                 ingesterProcessClose(txn, msg->connId, arr);
                             } catch (std::exception &e) {
-                                sendNoticeError(msg->connId, std::string("bad close: ") + e.what());
+                                rejectWithNotice(std::string("bad close: ") + e.what());
                             }
                         } else if (cmd == "NEG-OPEN" || cmd == "NEG-MSG" || cmd == "NEG-CLOSE") {
                             PROM_INC_CLIENT_MSG(cmd);
@@ -82,7 +105,7 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
                             try {
                                 ingesterProcessNegentropy(txn, rsctx, msg->connId, arr);
                             } catch (std::exception &e) {
-                                sendNoticeError(msg->connId, std::string("negentropy error: ") + e.what());
+                                rejectWithNotice(std::string("negentropy error: ") + e.what());
                             }
                         } else {
                             throw herr("unknown cmd");
@@ -94,7 +117,7 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
                         throw herr("unparseable message");
                     }
                 } catch (std::exception &e) {
-                    sendNoticeError(msg->connId, std::string("bad msg: ") + e.what());
+                    rejectWithNotice(std::string("bad msg: ") + e.what());
                 }
             } else if (auto msg = std::get_if<MsgIngester::CloseConn>(&newMsg.msg)) {
                 auto connId = msg->connId;

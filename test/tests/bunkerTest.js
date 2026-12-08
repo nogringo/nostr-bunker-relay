@@ -330,6 +330,74 @@ const tests = {
     expect(closed[2].startsWith("rate-limited:"), `unexpected reason: ${closed[2]}`);
   },
 
+  async "a single IP can't prevent a signer from getting new clients"() {
+    const target = newKey();
+    const attacker = await connectFrom("192.0.2.30");
+    for (const options of [large, {}]) {
+      const reason = await floodUntilLimited(attacker, () => rpcEvent(newKey(), target, options), 100);
+      expect(reason.startsWith("rate-limited: recipient"), `unexpected reason: ${reason}`);
+    }
+
+    for (let i = 0; i < 10; i++) {
+      const ok = await publish(await connectFrom(`192.0.2.${31 + i}`), rpcEvent(newKey(), target));
+      expect(ok[2], `new client was rejected: ${ok[3]}`);
+    }
+  },
+
+  async "a signer that answers can get any number of new clients"() {
+    const hostedSigner = newKey();
+    const clientConn = await connectFrom("192.0.2.50");
+    const signerConn = await connectFrom("192.0.2.51");
+
+    for (let i = 0; i < 40; i++) {
+      const client = newKey();
+      const request = await publish(clientConn, rpcEvent(client, hostedSigner, large));
+      expect(request[2], `client ${i} was rejected: ${request[3]}`);
+      await publish(signerConn, rpcEvent(hostedSigner, client));
+    }
+  },
+
+  async "one IP can't send rejected events forever"() {
+    const duplicate = rpcEvent(newKey(), newKey(), large);
+    const rejected = {
+      "bad signature": () => ({ ...rpcEvent(app, signer, large), sig: "00".repeat(64) }),
+      duplicate: () => duplicate,
+      "wrong kind": () => rpcEvent(app, signer, { ...large, kind: 1 }),
+    };
+
+    for (const [i, [name, makeEvent]] of Object.entries(rejected).entries()) {
+      const client = await connectFrom(`198.51.100.${10 + i}`);
+      let count = 0;
+      while (!(await publish(client, makeEvent()))[3].startsWith("rate-limited: too many rejected")) {
+        expect(++count < 100, `no limit for: ${name}`);
+      }
+      expect(count > 50, `${name}: limited after only ${count} events`);
+    }
+
+    const ok = await publish(await connectFrom("198.51.100.20"), rpcEvent(newKey(), newKey()));
+    expect(ok[2], `other IPs are affected: ${ok[3]}`);
+  },
+
+  async "events refused by the IP limit can't be resent forever"() {
+    const client = await connectFrom("198.51.100.30");
+    await floodUntilLimited(client, () => rpcEvent(newKey(), newKey(), large), 100);
+    const event = rpcEvent(newKey(), newKey(), large);
+    let count = 0;
+    while (!(await publish(client, event))[3].startsWith("rate-limited: too many rejected")) {
+      expect(++count < 100, "still verifying its signature after 100 times");
+    }
+  },
+
+  async "unparseable messages stop being answered and logged"() {
+    const client = await connectFrom("198.51.100.40");
+    for (let i = 0; i < 100; i++) client.ws.send("x".repeat(300_000));
+    await subscribe(client, inbox(newKey()));
+    await delay(200);
+    client.ws.send("x");
+    const extra = await client.nextMessage(500).catch(() => null);
+    expect(extra === null, `still answered: ${extra}`);
+  },
+
   async "IPv6 limits apply to the whole /64, IPv4-mapped addresses stay separate"() {
     const flood = async (ip) =>
       await floodUntilLimited(await connectFrom(ip), () => rpcEvent(newKey(), newKey(), large), 100);

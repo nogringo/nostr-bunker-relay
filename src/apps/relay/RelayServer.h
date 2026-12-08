@@ -269,6 +269,12 @@ struct RelayServer {
         hubTrigger->send();
     }
 
+    // Not logged, otherwise a client over its limit could fill the disk
+    void sendClosedRateLimited(uint64_t connId, const std::string &subId) {
+        PROM_INC_RELAY_MSG("CLOSED");
+        sendToConn(connId, tao::json::to_string(tao::json::value::array({ "CLOSED", subId, "rate-limited: too many messages from your IP" })));
+    }
+
     void sendOKResponse(uint64_t connId, std::string_view eventIdHex, bool written, std::string_view message) {
         PROM_INC_RELAY_MSG("OK");
         auto reply = tao::json::value::array({ "OK", eventIdHex, written, message });

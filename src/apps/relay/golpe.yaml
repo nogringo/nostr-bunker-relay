@@ -100,16 +100,16 @@ config:
     default: 268435456
 
   - name: relay__rateLimit__ipPerMinute
-    desc: "Messages (EVENT/REQ/COUNT) accepted per minute from an IPv4 address or IPv6 /64, counted in units of 4 KiB. Responses to NIP-46 requests are free (0 = unlimited)"
+    desc: "Messages (EVENT/REQ/COUNT) accepted per minute from an IPv4 address or IPv6 /64, counted in units of 4 KiB. Responses to NIP-46 requests are free. Rejected messages (invalid, duplicate, etc) have a separate budget of the same size (0 = unlimited)"
     default: 0
   - name: relay__rateLimit__ipBurst
     desc: "How many units an IP that has been idle can send at once"
     default: 5000
   - name: relay__rateLimit__strangersPerMinute
-    desc: "NIP-46 messages accepted per minute for a given recipient from keys it hasn't written to recently, counted in units of 4 KiB (0 = unlimited)"
+    desc: "NIP-46 messages accepted per minute for a given recipient from keys it hasn't written to recently, counted in units of 4 KiB. Refunded when the recipient answers (0 = unlimited)"
     default: 0
   - name: relay__rateLimit__strangersBurst
-    desc: "How many units from strangers a recipient can get at once"
+    desc: "How many unanswered units from strangers a recipient can get at once. A single IP can only use about half of it"
     default: 1000
 
   - name: relay__maxTotalPendingOutboundBytes

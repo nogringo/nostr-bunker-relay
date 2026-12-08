@@ -19,6 +19,9 @@
 //
 // Recipients have a budget too, but only for strangers: keys they haven't written to recently.
 // Otherwise, anyone could cut a signer off from its existing clients by using up its budget.
+//
+// Strangers that get an answer are refunded. After a restart all clients are strangers again, and this
+// lets a hosted signer get them back as fast as it can answer.
 
 struct RateLimiter : NonCopyable {
     enum class Verdict { Allowed, IpLimited, RecipientLimited };
@@ -44,6 +47,29 @@ struct RateLimiter : NonCopyable {
             return true;
         }
 
+        bool isEmpty(const std::string &key, uint64_t perMinute, uint64_t burst, uint64_t now) const {
+            if (perMinute == 0) return false;
+
+            auto it = fullAt.find(key);
+            uint64_t unitTime = 60'000'000 / perMinute;
+            return it != fullAt.end() && it->second + unitTime > now + burst * unitTime;
+        }
+
+        // Can go below empty, so that a large message can't avoid being counted
+        void charge(const std::string &key, uint64_t cost, uint64_t perMinute, uint64_t now) {
+            if (perMinute == 0) return;
+
+            auto &t = fullAt[key];
+            t = std::max(t, now) + cost * (60'000'000 / perMinute);
+        }
+
+        void refund(const std::string &key, uint64_t cost, uint64_t perMinute) {
+            if (perMinute == 0 || cost == 0) return;
+
+            auto it = fullAt.find(key);
+            if (it != fullAt.end()) it->second -= std::min(it->second, cost * (60'000'000 / perMinute));
+        }
+
         void removeFull(uint64_t now) {
             for (auto it = fullAt.begin(); it != fullAt.end(); ) {
                 if (it->second <= now) it = fullAt.erase(it);
@@ -52,36 +78,41 @@ struct RateLimiter : NonCopyable {
         }
     };
 
-    // (from, to) -> prepaid units. Exists if "to" has recently written to "from".
+    struct Conversation {
+        uint64_t prepaid = 0;
+        uint64_t unanswered = 0; // what "to" has used of the strangers budget of "from"
+    };
+
+    // Keyed by (from, to). Exists if "to" has recently written to "from".
     // Two generations approximate an LRU with bounded memory.
 
     struct Conversations {
         using Key = std::pair<Bytes32, Bytes32>;
-        btree_map<Key, uint64_t> recent, older;
+        btree_map<Key, Conversation> recent, older;
 
-        uint64_t *find(const Key &key) {
+        Conversation *find(const Key &key) {
             if (auto it = recent.find(key); it != recent.end()) return &it->second;
 
             auto it = older.find(key);
             if (it == older.end()) return nullptr;
 
-            uint64_t prepaid = it->second;
+            auto conversation = it->second;
             older.erase(it);
-            return &insert(key, prepaid);
+            return &insert(key, conversation);
         }
 
-        uint64_t &insert(const Key &key, uint64_t prepaid) {
+        Conversation &insert(const Key &key, const Conversation &conversation) {
             if (recent.size() >= MAX_CONVERSATIONS_PER_GENERATION) {
                 older.clear();
                 std::swap(recent, older);
             }
 
-            return recent[key] = prepaid;
+            return recent[key] = conversation;
         }
     };
 
     std::mutex mutex;
-    Buckets ips, recipients, storedEventDownloads;
+    Buckets ips, rejections, recipients, strangerIps, storedEventDownloads;
     Conversations conversations;
     uint64_t lastSweep = 0;
 
@@ -93,9 +124,7 @@ struct RateLimiter : NonCopyable {
         uint64_t now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 
         if (now - lastSweep > SWEEP_INTERVAL_US) {
-            ips.removeFull(now);
-            recipients.removeFull(now);
-            storedEventDownloads.removeFull(now);
+            for (auto *buckets : { &ips, &rejections, &recipients, &strangerIps, &storedEventDownloads }) buckets->removeFull(now);
             lastSweep = now;
         }
 
@@ -104,6 +133,19 @@ struct RateLimiter : NonCopyable {
 
     bool consumeIp(std::string_view ip, uint64_t cost, uint64_t now) {
         return ips.consume(getIpKey(ip), cost, cfg().relay__rateLimit__ipPerMinute, cfg().relay__rateLimit__ipBurst, now);
+    }
+
+    // Half of the budget is only for IPs that send little to this recipient. Otherwise, a single IP
+    // could use it all up and prevent a signer from getting new clients.
+    bool consumeStranger(std::string_view ip, const Bytes32 &to, uint64_t cost, uint64_t now) {
+        uint64_t perMinute = cfg().relay__rateLimit__strangersPerMinute;
+        uint64_t burst = cfg().relay__rateLimit__strangersBurst;
+        if (perMinute == 0) return true;
+
+        std::string key = to.str() + getIpKey(ip).substr(0, 6); // a /48 for IPv6, since those are easy to get
+        bool sendsLittle = strangerIps.consume(key, cost, std::max<uint64_t>(perMinute / 60, 1), std::max<uint64_t>(burst / 50, 1), now);
+
+        return recipients.consume(to.str(), cost, perMinute, sendsLittle ? burst : burst / 2, now);
     }
 
   public:
@@ -118,6 +160,18 @@ struct RateLimiter : NonCopyable {
     bool allowRequest(std::string_view ip, size_t numBytes) {
         std::lock_guard<std::mutex> lock(mutex);
         return consumeIp(ip, getCost(numBytes), sweepAndGetTime());
+    }
+
+    // Rejecting a message costs CPU and log space too. This has its own budget because it must be checked
+    // before verifying signatures, when it's not known yet if an event is a prepaid response.
+    bool hasTooManyRejections(std::string_view ip) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return rejections.isEmpty(getIpKey(ip), cfg().relay__rateLimit__ipPerMinute, cfg().relay__rateLimit__ipBurst, sweepAndGetTime());
+    }
+
+    void addRejection(std::string_view ip, size_t numBytes) {
+        std::lock_guard<std::mutex> lock(mutex);
+        rejections.charge(getIpKey(ip), getCost(numBytes), cfg().relay__rateLimit__ipPerMinute, sweepAndGetTime());
     }
 
     // Without this, a tiny REQ could trigger megabytes of stored events, over and over. This has its own
@@ -135,25 +189,35 @@ struct RateLimiter : NonCopyable {
 
         uint64_t now = sweepAndGetTime();
         uint64_t cost = getCost(numBytes);
-        uint64_t prepaidForResponse = 0;
+        Conversation added;
 
-        auto *prepaid = conversations.find({ from, to });
+        auto *conversation = conversations.find({ from, to });
 
-        if (prepaid && *prepaid >= cost) {
-            *prepaid -= cost;
+        if (conversation) {
+            recipients.refund(from.str(), conversation->unanswered, cfg().relay__rateLimit__strangersPerMinute);
+            conversation->unanswered = 0;
+        }
+
+        if (conversation && conversation->prepaid >= cost) {
+            conversation->prepaid -= cost;
         } else {
             if (!consumeIp(ip, cost, now)) return Verdict::IpLimited;
 
-            if (!prepaid && !recipients.consume(to.str(), cost, cfg().relay__rateLimit__strangersPerMinute, cfg().relay__rateLimit__strangersBurst, now)) {
-                return Verdict::RecipientLimited;
+            if (!conversation) {
+                if (!consumeStranger(ip, to, cost, now)) return Verdict::RecipientLimited;
+                added.unanswered = cost;
             }
 
             // Doubled because responses can be larger than requests, or come in two parts (auth_url)
-            prepaidForResponse = 2 * cost;
+            added.prepaid = 2 * cost;
         }
 
-        if (auto *reverse = conversations.find({ to, from })) *reverse += prepaidForResponse;
-        else conversations.insert({ to, from }, prepaidForResponse);
+        if (auto *reverse = conversations.find({ to, from })) {
+            reverse->prepaid += added.prepaid;
+            reverse->unanswered += added.unanswered;
+        } else {
+            conversations.insert({ to, from }, added);
+        }
 
         return Verdict::Allowed;
     }
