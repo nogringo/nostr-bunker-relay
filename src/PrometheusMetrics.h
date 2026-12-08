@@ -108,6 +108,7 @@ public:
     // Connection tracking
     Gauge activeConnections;
     Counter slowClientTerminations;
+    Gauge pendingOutboundBytes;
     Counter rateLimitedIpTotal;
     Counter rateLimitedRecipientTotal;
     Gauge remoteSigningStoredBytes;
@@ -175,6 +176,10 @@ public:
         out << "# HELP strfry_slow_client_terminations_total Connections closed for exceeding relay.maxPendingOutboundBytes\n";
         out << "# TYPE strfry_slow_client_terminations_total counter\n";
         out << "strfry_slow_client_terminations_total " << slowClientTerminations.get() << "\n";
+
+        out << "# HELP strfry_pending_outbound_bytes Unsent outbound bytes across all connections\n";
+        out << "# TYPE strfry_pending_outbound_bytes gauge\n";
+        out << "strfry_pending_outbound_bytes " << pendingOutboundBytes.get() << "\n";
 
         out << "# HELP strfry_rate_limited_total Messages rejected by relay.rateLimit\n";
         out << "# TYPE strfry_rate_limited_total counter\n";

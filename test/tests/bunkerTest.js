@@ -20,10 +20,13 @@ const port = 40554;
 const wsUrl = `ws://127.0.0.1:${port}`;
 let relayPid = null;
 
-async function slowClientTerminations() {
+async function metric(name) {
   const text = await (await fetch(`http://127.0.0.1:${port}/metrics`)).text();
-  return Number(text.match(/strfry_slow_client_terminations_total (\d+)/)[1]);
+  return Number(text.match(new RegExp(`^${name} (-?\\d+)`, "m"))[1]);
 }
+
+const slowClientTerminations = () => metric("strfry_slow_client_terminations_total");
+const pendingOutbound = () => metric("strfry_pending_outbound_bytes");
 
 function relayRssMB() {
   try {
@@ -71,6 +74,7 @@ function newKey() {
   return { sec: bytesToHex(sec), pub: getPublicKey(sec) };
 }
 
+const maxTotalPending = 2_097_152;
 const large = { content: "x".repeat(250_000) };
 
 async function floodUntilLimited(client, makeEvent, max) {
@@ -84,6 +88,27 @@ async function floodUntilLimited(client, makeEvent, max) {
 async function publish(client, event) {
   client.send(["EVENT", event]);
   return await client.waitFor((m) => m[0] === "OK" && m[1] === event.id);
+}
+
+// A client that stops reading, with a sender that can write to it without any stranger limit
+async function connectStalled(ip, senderIp) {
+  const [key, senderKey] = [newKey(), newKey()];
+  const client = await connectFrom(ip);
+  const sender = await connectFrom(senderIp);
+  await publish(client, rpcEvent(key, senderKey));
+  await subscribe(client, { ...inbox(key), limit: 0 });
+  client.ws._socket.pause();
+
+  const sent = [];
+  const send = async (size = 60_000) => {
+    const event = rpcEvent(senderKey, key, { content: "x".repeat(size) });
+    const ok = await publish(sender, event);
+    expect(ok[2], `event rejected: ${ok[3]}`);
+    sent.push(event.id);
+    await delay(5);
+  };
+
+  return { client, send, sent };
 }
 
 async function subscribe(client, ...filters) {
@@ -399,8 +424,56 @@ const testsUnderPressure = {
 
     const probe = await connect();
     expect((await subscribe(probe, inbox(newKey()))).at(-1)[0] === "EOSE", "relay stopped answering");
+    for (const a of attackers) a.ws.terminate();
+  },
+
+  async "bytes queued for a client that closes are counted until they are gone"() {
+    await waitForNoBacklog();
+    const { client, send } = await connectStalled("203.0.113.30", "203.0.113.31");
+    while ((await pendingOutbound()) < 500_000) await send();
+
+    const closed = new Promise((resolve) => client.ws.once("close", resolve));
+    client.ws.close();
+    await delay(200);
+    const whileClosing = await pendingOutbound();
+    client.ws._socket.resume();
+    await closed;
+    await delay(200);
+
+    const afterClose = await pendingOutbound();
+    expect(afterClose === 0, `${afterClose} bytes pending after the close`);
+    expect(whileClosing >= 500_000, `only ${whileClosing} bytes counted during the close`);
+  },
+
+  async "an IP hoarding the outbound budget is cut, not a client that is briefly slow"() {
+    await waitForNoBacklog();
+    const slow = await connectStalled("203.0.113.40", "203.0.113.41");
+    while ((await pendingOutbound()) < 500_000) await slow.send();
+
+    // Each attacking connection has less backlog than the slow client, but together they have more
+    const terminationsBefore = await slowClientTerminations();
+    const isOverBudget = async () => (await pendingOutbound()) > maxTotalPending || (await slowClientTerminations()) > terminationsBefore;
+    const attackers = [];
+    while (!(await isOverBudget())) {
+      const attacker = await connectStalled("203.0.113.50", `203.0.113.${51 + attackers.length}`);
+      attackers.push(attacker);
+      const target = (await pendingOutbound()) + 250_000;
+      while ((await pendingOutbound()) < target && !(await isOverBudget())) await attacker.send();
+    }
+    expect(attackers.length > 3, `budget exceeded by ${attackers.length} attacking connections`);
+
+    await slow.send(100);
+    slow.client.ws._socket.resume();
+    await slow.client.waitFor((m) => m[0] === "EVENT" && m[2].id === slow.sent.at(-1));
+    for (const a of attackers) a.client.ws.terminate();
   },
 };
+
+async function waitForNoBacklog() {
+  for (let i = 0; i < 50 && (await pendingOutbound()) !== 0; i++) await delay(100);
+  const left = await pendingOutbound();
+  expect(left === 0, `${left} bytes still pending from earlier tests`);
+}
 
 async function runTests(tests) {
   let failed = 0;
@@ -443,7 +516,7 @@ async function main() {
 
     failed += await runTests(testsWithTightLimits);
 
-    conf = replaceSetting(conf, "maxTotalPendingOutboundBytes = 268435456", "maxTotalPendingOutboundBytes = 2097152");
+    conf = replaceSetting(conf, "maxTotalPendingOutboundBytes = 268435456", `maxTotalPendingOutboundBytes = ${maxTotalPending}`);
     conf = replaceSetting(conf, "maxMemoryBytes = 800000", "maxMemoryBytes = 268435456");
     conf = replaceSetting(conf, "ephemeralEventsLifetimeSeconds = 3", "ephemeralEventsLifetimeSeconds = 600");
     writeConfig(conf, cfgPath);

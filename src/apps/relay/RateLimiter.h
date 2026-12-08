@@ -89,14 +89,6 @@ struct RateLimiter : NonCopyable {
         return 1 + numBytes / 4096;
     }
 
-    static std::string getIpKey(std::string_view ip) {
-        static constexpr std::string_view v4MappedPrefix("\0\0\0\0\0\0\0\0\0\0\xff\xff", 12);
-
-        if (ip.size() != 16) return std::string(ip);
-        if (ip.starts_with(v4MappedPrefix)) return std::string(ip.substr(12));
-        return std::string(ip.substr(0, 8)); // a single IPv6 user usually controls a whole /64
-    }
-
     uint64_t sweepAndGetTime() {
         uint64_t now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 
@@ -115,6 +107,14 @@ struct RateLimiter : NonCopyable {
     }
 
   public:
+    static std::string getIpKey(std::string_view ip) {
+        static constexpr std::string_view v4MappedPrefix("\0\0\0\0\0\0\0\0\0\0\xff\xff", 12);
+
+        if (ip.size() != 16) return std::string(ip);
+        if (ip.starts_with(v4MappedPrefix)) return std::string(ip.substr(12));
+        return std::string(ip.substr(0, 8)); // a single IPv6 user usually controls a whole /64
+    }
+
     bool allowRequest(std::string_view ip, size_t numBytes) {
         std::lock_guard<std::mutex> lock(mutex);
         return consumeIp(ip, getCost(numBytes), sweepAndGetTime());
