@@ -461,11 +461,11 @@ const testsUnderPressure = {
     const victimOut = await connectFrom("203.0.113.2");
     await subscribe(victimIn, inbox(w));
 
-    const evil = newKey().pub;
+    const [evil, floodKey] = [newKey(), newKey()];
     const attackers = await Promise.all(
       Array.from({ length: 30 }, () => connectFrom("203.0.113.9")),
     );
-    for (const a of attackers) a.send(["REQ", "s", { ...inbox({ pub: evil }), limit: 0 }]);
+    for (const a of attackers) a.send(["REQ", "s", { ...inbox(evil), limit: 0 }]);
     await delay(200);
     for (const a of attackers) a.ws._socket.pause();
 
@@ -473,8 +473,10 @@ const testsUnderPressure = {
     const baseline = relayRssMB();
     let peak = baseline;
     const sender = await connectFrom("203.0.113.10");
-    for (let i = 0; i < 80; i++) {
-      sender.send(["EVENT", finalizeEvent({ kind: 24133, created_at: now(), tags: [["p", evil]], content: "x".repeat(60_000) + i }, hexToBytes(app.sec))]);
+    await publish(sender, rpcEvent(evil, floodKey)); // so that the strangers limit doesn't stop the flood
+    // Linux can buffer several MB per socket before anything is queued in the relay
+    for (let i = 0; i < 300; i++) {
+      sender.send(["EVENT", rpcEvent(floodKey, evil, { content: "x".repeat(60_000) })]);
       if (i % 4 === 0) {
         await delay(20);
         peak = Math.max(peak, relayRssMB());
