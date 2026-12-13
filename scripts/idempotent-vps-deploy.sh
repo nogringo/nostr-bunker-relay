@@ -180,6 +180,10 @@ server {
         root /var/www/html;
     }
 
+    location = /metrics {
+        deny all;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:7777;
         proxy_http_version 1.1;
@@ -228,6 +232,10 @@ server {
     ssl_trusted_certificate /root/.acme.sh/${HOST}_ecc/ca.cer;
 
     limit_conn bunker_relay_perip 200;
+
+    location = /metrics {
+        deny all;
+    }
 
     location / {
         proxy_pass http://127.0.0.1:7777;

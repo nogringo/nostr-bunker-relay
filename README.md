@@ -101,7 +101,7 @@ Prometheus metrics are served at `/metrics`, on the same port as the websocket s
 * `bunker_relay_rate_limited_total{limit}`: messages refused by `relay.rateLimit`, by limit (`ip` or `recipient`)
 * `bunker_relay_remote_signing_stored_bytes`: memory used by stored events
 
-To scrape them, add a job to your `prometheus.yml`:
+The nginx config of the [deployment guide](docs/DEPLOYMENT.md) doesn't serve `/metrics` to the outside, so scrape them from the machine itself. Add a job to your `prometheus.yml`:
 
 ```yaml
 scrape_configs:

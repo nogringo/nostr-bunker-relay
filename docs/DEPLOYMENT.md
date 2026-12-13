@@ -1,6 +1,6 @@
 # Deployment
 
-This document will explain how to get an instance of nostr-bunker-relay installed on its own VM, for example on a cloud provider like DigitalOcean, Linode, AWS or Vultr.
+This document will explain how to get an instance of nostr-bunker-relay installed on its own VM, for example on a cloud provider like DigitalOcean, Linode, AWS or Vultr. [scripts/idempotent-vps-deploy.sh](../scripts/idempotent-vps-deploy.sh) does all of it from your machine, over ssh.
 
 ## Starting & Endpoint
 
@@ -24,7 +24,7 @@ Vultr - $12/mo
 - 1 vCPU
 - 2048 MB Ram
 - 50 GB NVMe SSD
-- OS Ubuntu 22.04 LTS
+- OS: a current Ubuntu LTS
 - Disable automatic backup
 
 ## Point DNS at your server
@@ -42,7 +42,7 @@ While you wait for your server to provision, go to your DNS provider and point a
         cd nostr-bunker-relay
 
         # Install compilation dependencies
-        sudo apt install -y git build-essential libyaml-perl libtemplate-perl libregexp-grammars-perl libssl-dev zlib1g-dev libsecp256k1-dev ufw
+        sudo apt install -y git g++ make libssl-dev zlib1g-dev libsecp256k1-dev ufw
 
         # Build it
         git submodule update --init
@@ -81,6 +81,11 @@ Note here you'll use the DNS name you configured above
         server{
             server_name relay.yourdomain.com;
             limit_conn bunker_relay_perip 200;
+
+            location = /metrics {
+                deny all;
+            }
+
             location / {
                 proxy_set_header X-Real-IP $remote_addr;
                 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -93,6 +98,8 @@ Note here you'll use the DNS name you configured above
         }
 
 The `X-Real-IP` line is required: the relay applies `relay.rateLimit` per client IP, and without this header all clients would share the budget of the proxy. If you use another reverse proxy, make sure it overwrites `X-Real-IP` instead of passing on the value sent by the client.
+
+The `/metrics` block keeps the Prometheus metrics private. Scrape them from the server itself, on `localhost:7777`.
 
 Signers stay connected all the time, and each one uses two nginx connections (client and upstream). Raise the limits in `/etc/nginx/nginx.conf`, otherwise a few hundred users are enough to fill them:
 
