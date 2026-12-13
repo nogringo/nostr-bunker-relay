@@ -75,9 +75,13 @@ These are commonly changed settings:
 On Linux, several relay processes can listen on the same port, thanks to the `REUSE_PORT` socket option. To upgrade the binary, or to change a setting that requires a restart:
 
 1. Start a new process with the same config: `bunker-relay relay`
-1. As soon as it has started, send `SIGUSR1` to the old one: `kill -USR1 $OLD_PID`
+1. As soon as it listens, send `SIGUSR1` to the old one: `kill -USR1 $OLD_PID`
 
-On `SIGUSR1`, the old process closes all its connections with code 1012 (service restart), and exits 3 seconds later. Clients can reconnect immediately, to the new process. Each process keeps its own events in memory, so:
+On `SIGUSR1`, the old process closes all its connections with code 1012 (service restart), and exits 3 seconds later. Clients can reconnect immediately, to the new process.
+
+With systemd, the old process exits cleanly, so its service stops, and a process started by hand would not be supervised. The [deployment guide](docs/DEPLOYMENT.md) uses a template unit instead, `bunker-relay@.service`, with two instances that take turns. [scripts/restart-without-downtime.sh](scripts/restart-without-downtime.sh) starts the instance that isn't running, waits until it listens, sends `SIGUSR1` to the other one, and makes the new one start at boot.
+
+Each process keeps its own events in memory, so:
 
 * Send `SIGUSR1` as soon as the new process has started, because until then clients and signers can end up on different processes.
 * Requests waiting for an offline signer are lost, as with a normal restart.

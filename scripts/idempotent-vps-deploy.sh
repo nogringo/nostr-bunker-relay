@@ -99,9 +99,9 @@ fi
 
 # 4. Install the relay
 echo "--- Installing the relay binary ---"
-systemctl stop bunker-relay || true
-cp "$RELAY_BUILD_DIR/bunker-relay" "$RELAY_BINARY_PATH"
-chmod 755 "$RELAY_BINARY_PATH"
+# Renamed into place, because the running instance keeps using the old file
+install -m 755 "$RELAY_BUILD_DIR/bunker-relay" "$RELAY_BINARY_PATH.new"
+mv -f "$RELAY_BINARY_PATH.new" "$RELAY_BINARY_PATH"
 
 # 5. Create config file
 echo "--- Creating config file ---"
@@ -113,14 +113,12 @@ sed -e "s|^\( *\)nofiles = .*|\1nofiles = 65536|" \
 chown root:"$RELAY_GROUP" "$RELAY_CONFIG"
 chmod 640 "$RELAY_CONFIG"
 
-
 # 6. Create systemd service
+# Two instances, a and b, take turns, so that the relay can be upgraded without downtime
 echo "--- Creating systemd service ---"
-if [ ! -f /etc/systemd/system/bunker-relay.service ]; then
-    echo "Creating systemd service file /etc/systemd/system/bunker-relay.service"
-    cat > /etc/systemd/system/bunker-relay.service << 'SERVICE_EOF'
+cat > /etc/systemd/system/bunker-relay@.service << 'SERVICE_EOF'
 [Unit]
-Description=nostr-bunker-relay
+Description=nostr-bunker-relay (instance %i)
 After=network.target
 
 [Service]
@@ -128,20 +126,20 @@ User=bunker-relay
 Group=bunker-relay
 ExecStart=/usr/local/bin/bunker-relay relay --config /etc/bunker-relay.conf
 Restart=on-failure
+RestartSec=5
 LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
 
 [Install]
 WantedBy=multi-user.target
 SERVICE_EOF
-else
-    echo "Service file /etc/systemd/system/bunker-relay.service already exists, skipping creation."
-fi
 
-# 7. Enable and start service
-echo "--- Enabling and starting the relay service ---"
+# 7. Start the relay, or move its clients to the new version
+echo "--- Starting the relay ---"
 systemctl daemon-reload
-systemctl enable bunker-relay
-systemctl restart bunker-relay
+"$RELAY_BUILD_DIR/scripts/restart-without-downtime.sh"
 
 # 8. Configure nginx and SSL
 echo "--- Configuring nginx and SSL ---"
@@ -254,13 +252,12 @@ echo
 echo "File locations:"
 echo "  - Binary:      ${RELAY_BINARY_PATH}"
 echo "  - Config:      ${RELAY_CONFIG}"
-echo "  - Service:     /etc/systemd/system/bunker-relay.service"
+echo "  - Service:     /etc/systemd/system/bunker-relay@.service"
 echo
-echo "Logs are managed by systemd's journal."
-echo "View logs with: journalctl -u bunker-relay -f"
+echo "Two instances, bunker-relay@a and bunker-relay@b, take turns. See which one runs with:"
+echo "  systemctl list-units 'bunker-relay@*'"
 echo
-echo "To stop:  systemctl stop bunker-relay"
-echo "To start: systemctl start bunker-relay"
-echo "To check status: systemctl status bunker-relay"
+echo "View logs with: journalctl -u 'bunker-relay@*' -f"
+echo "To upgrade without downtime, run this script again."
 
 EOF

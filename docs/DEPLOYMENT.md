@@ -104,45 +104,46 @@ Signers stay connected all the time, and each one uses two nginx connections (cl
 
 ### Install bunker-relay.conf
 
-Check system hard limit `ulimit -Hn` 
-
-If for example `524288` can set this to `nofiles = 524288` in bunker-relay.conf (or set to 0)
-
-Copy the bunker-relay.conf file to /etc and change ownership:
+Copy the bunker-relay.conf file to /etc, and let the relay read it:
 
         sudo cp bunker-relay.conf /etc/bunker-relay.conf
-        sudo chown bunker-relay:bunker-relay /etc/bunker-relay.conf
+        sudo chown root:bunker-relay /etc/bunker-relay.conf
+        sudo chmod 640 /etc/bunker-relay.conf
+
+The systemd unit below allows 65536 open files, so set `nofiles = 65536` in `/etc/bunker-relay.conf`, otherwise the relay can't start.
 
 ### Install Systemd File
 
-Put the following file at /etc/systemd/system/bunker-relay.service
+Two instances of the same template unit, `bunker-relay@a` and `bunker-relay@b`, take turns, so that the relay can be upgraded without downtime. Put the following file at /etc/systemd/system/bunker-relay@.service
 
         [Unit]
-        Description=nostr-bunker-relay
+        Description=nostr-bunker-relay (instance %i)
+        After=network.target
 
         [Service]
         User=bunker-relay
-        ExecStart=/usr/local/bin/bunker-relay relay
+        Group=bunker-relay
+        ExecStart=/usr/local/bin/bunker-relay relay --config /etc/bunker-relay.conf
         Restart=on-failure
         RestartSec=5
-        ProtectHome=yes
+        LimitNOFILE=65536
         NoNewPrivileges=yes
         ProtectSystem=full
-        LimitCORE=1000000000
+        ProtectHome=yes
 
         [Install]
         WantedBy=multi-user.target
-    
-Now enable this service and start it
 
-        sudo systemctl enable bunker-relay.service
-        sudo systemctl start bunker-relay
+Now enable the first instance and start it
 
-        sudo systemctl status bunker-relay
+        sudo systemctl daemon-reload
+        sudo systemctl enable --now bunker-relay@a
+
+        sudo systemctl status 'bunker-relay@*'
 
 You can curl to ensure things are running:
 
-        curl localhost:7777 
+        curl localhost:7777
 
 Tells you that the relay is running
 
@@ -165,6 +166,20 @@ Now let's open the port to the outside world:
 For added security you can `sudo apt install -y fail2ban`
 
         sudo certbot --nginx -d relay.yourdomain.com
+
+### Upgrading without downtime
+
+Build the new version, then replace the binary and move the clients to a new instance:
+
+        git pull
+        make update-submodules
+        make -j2
+
+        sudo install -m 755 bunker-relay /usr/local/bin/bunker-relay.new
+        sudo mv -f /usr/local/bin/bunker-relay.new /usr/local/bin/bunker-relay
+        sudo ./scripts/restart-without-downtime.sh
+
+The script starts the instance that isn't running, waits until it listens, and tells the other one to close its connections. Clients reconnect to the new instance right away.
 
 ### Next steps 
 
