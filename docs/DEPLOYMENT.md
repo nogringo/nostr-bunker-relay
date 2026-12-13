@@ -1,6 +1,6 @@
 # Deployment
 
-This document will explain how to get an instance of strfry installed on its own VM, for example on a cloud provider like DigitalOcean, Linode, AWS or Vultr.
+This document will explain how to get an instance of nostr-bunker-relay installed on its own VM, for example on a cloud provider like DigitalOcean, Linode, AWS or Vultr.
 
 ## Starting & Endpoint
 
@@ -41,7 +41,7 @@ While you wait for your server to provision, go to your DNS provider and point a
         git clone https://github.com/nogringo/nostr-bunker-relay.git strfry
         cd strfry
 
-        # Install complication dependencies
+        # Install compilation dependencies
         sudo apt install -y git build-essential libyaml-perl libtemplate-perl libregexp-grammars-perl libssl-dev zlib1g-dev liblmdb-dev libflatbuffers-dev libsecp256k1-dev libzstd-dev ufw
 
         # Build it
@@ -178,4 +178,4 @@ For added security you can `sudo apt install -y fail2ban`
 
 ### Next steps 
 
-At this point you should have a running relay.  Point your client at it, tell a few friends, post some notes, or whatever you want.
+At this point you should have a running relay. Point your signer and apps at it, as their NIP-46 relay.
