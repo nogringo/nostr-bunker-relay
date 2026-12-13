@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstring>
+#include <functional>
 #include <string_view>
 
 #include "golpe.h"
@@ -10,8 +12,7 @@
 //  32: pubkey (32)
 //  64: created_at (8)
 //  72: kind (8)
-//  80: expiration (8)
-//  88: tags[] (variable)
+//  80: tags[] (variable)
 //
 // each tag:
 //   0: tag char (1)
@@ -22,11 +23,11 @@ struct PackedEventView {
     std::string_view buf;
 
     PackedEventView(const std::string &str) : buf(std::string_view(str)) {
-        if (buf.size() < 88) throw hoytech::error("PackedEventView too short");
+        if (buf.size() < 80) throw hoytech::error("PackedEventView too short");
     }
 
     PackedEventView(std::string_view sv) : buf(sv) {
-        if (buf.size() < 88) throw hoytech::error("PackedEventView too short");
+        if (buf.size() < 80) throw hoytech::error("PackedEventView too short");
     }
 
     std::string_view id() const {
@@ -38,30 +39,33 @@ struct PackedEventView {
     }
 
     uint64_t created_at() const {
-        return lmdb::from_sv<uint64_t>(buf.substr(64, 8));
+        return readUint64(64);
     }
 
     uint64_t kind() const {
-        return lmdb::from_sv<uint64_t>(buf.substr(72, 8));
-    }
-
-    uint64_t expiration() const {
-        return lmdb::from_sv<uint64_t>(buf.substr(80, 8));
+        return readUint64(72);
     }
 
     void foreachTag(const std::function<bool(char, std::string_view)> &cb) const {
-        std::string_view b = buf.substr(88);
+        std::string_view b = buf.substr(80);
 
         while (b.size() >= 2) {
             char tagName = b[0];
             size_t tagLen = (uint8_t)b[1];
-            
+
             if (tagLen > b.size() - 2) break;
 
             bool ret = cb(tagName, b.substr(2, tagLen));
             if (!ret) break;
             b = b.substr(2 + tagLen);
         }
+    }
+
+  private:
+    uint64_t readUint64(size_t offset) const {
+        uint64_t v;
+        ::memcpy(&v, buf.data() + offset, sizeof(v));
+        return v;
     }
 };
 
@@ -80,17 +84,21 @@ struct PackedEventTagBuilder {
 struct PackedEventBuilder {
     std::string buf;
 
-    PackedEventBuilder(std::string_view id, std::string_view pubkey, uint64_t created_at, uint64_t kind, uint64_t expiration, const PackedEventTagBuilder &tagBuilder) {
+    PackedEventBuilder(std::string_view id, std::string_view pubkey, uint64_t created_at, uint64_t kind, const PackedEventTagBuilder &tagBuilder) {
         if (id.size() != 32) throw hoytech::error("unexpected id size");
         if (pubkey.size() != 32) throw hoytech::error("unexpected pubkey size");
 
-        buf.reserve(88 + tagBuilder.buf.size());
+        buf.reserve(80 + tagBuilder.buf.size());
 
         buf += id;
         buf += pubkey;
-        buf += lmdb::to_sv<uint64_t>(created_at);
-        buf += lmdb::to_sv<uint64_t>(kind);
-        buf += lmdb::to_sv<uint64_t>(expiration);
+        appendUint64(created_at);
+        appendUint64(kind);
         buf += tagBuilder.buf;
+    }
+
+  private:
+    void appendUint64(uint64_t v) {
+        buf.append(reinterpret_cast<const char*>(&v), sizeof(v));
     }
 };

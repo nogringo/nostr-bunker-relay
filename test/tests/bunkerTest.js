@@ -2,19 +2,17 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { execSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "@nostr/tools";
 import WebSocket from "ws";
 import { openWebSocket, waitForRelay, WsClient } from "../utils/websocketClient.js";
-import { addEvent, cleanDb, runStrfry, writeConfig } from "../utils/relay.js";
 import { bytesToHex, hexToBytes } from "../utils/events.js";
 import ids from "../utils/dummyIds.json" with { type: "json" };
 
 // Runs against the shipped strfry.conf, so that config regressions are caught too.
 
 const workDir = path.join(os.tmpdir(), "strfry-bunker-tests");
-const dbDir = path.join(workDir, "db");
 const cfgPath = path.join(workDir, "bunker.conf");
 const port = 40554;
 const wsUrl = `ws://127.0.0.1:${port}`;
@@ -37,11 +35,15 @@ function relayRssMB() {
 }
 
 const [app, signer, otherSigner] = ids;
-const sleepingSigner = { pub: "ab".repeat(32) };
 const now = () => Math.floor(Date.now() / 1000);
 
 function expect(cond, msg) {
   if (!cond) throw new Error(msg);
+}
+
+function writeConfig(conf) {
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(cfgPath, conf);
 }
 
 function replaceSetting(conf, from, to) {
@@ -159,11 +161,6 @@ const tests = {
     expect(msgs.some((m) => m[0] === "EVENT" && m[2].id === event.id), "request not delivered");
   },
 
-  async "nothing is written to disk"() {
-    const res = runStrfry(["--config", cfgPath, "scan", "{}"]);
-    expect(res.status === 0 && res.stdout === "", `DB is not empty: ${res.stdout.slice(0, 200)}`);
-  },
-
   async "duplicates are only delivered once"() {
     const target = newKey();
     const signerConn = await connect();
@@ -183,7 +180,8 @@ const tests = {
   async "subscribing during a stream of events neither loses nor repeats any"() {
     const target = newKey();
     const events = Array.from({ length: 90 }, () => rpcEvent(app, target));
-    const publisher = await connect();
+    // Several connections, so that events are added by different threads
+    const publishers = await Promise.all(Array.from({ length: 6 }, connect));
     const conns = await Promise.all(Array.from({ length: 60 }, connect));
 
     const received = conns.map(() => []);
@@ -195,7 +193,7 @@ const tests = {
     });
 
     for (let i = 0; i < events.length; i++) {
-      publisher.send(["EVENT", events[i]]);
+      publishers[i % publishers.length].send(["EVENT", events[i]]);
       if (i < conns.length) conns[i].send(["REQ", "sub", inbox(target)]);
       if (i % 5 === 0) await delay(1);
     }
@@ -235,16 +233,6 @@ const tests = {
     const event = rpcEvent(app, target);
     await publish(sender, event);
     await client.waitFor((m) => m[0] === "EVENT" && m[2].id === event.id);
-  },
-
-  async "expired request is not served, even as the last event in the DB"() {
-    addEvent(cfgPath, {
-      kind: 24133,
-      tags: [["p", sleepingSigner.pub]],
-      created_at: now() - 3600,
-    });
-    const msgs = await subscribe(await connect(), inbox(sleepingSigner));
-    expect(msgs.length === 1 && msgs[0][0] === "EOSE", "stale request was served");
   },
 
   async "tolerates clock skew"() {
@@ -613,13 +601,10 @@ async function runTests(tests) {
 }
 
 async function main() {
-  cleanDb(dbDir);
-
   let conf = readFileSync("./strfry.conf", "utf-8");
-  conf = replaceSetting(conf, 'db = "./strfry-db/"', `db = "${dbDir}/"`);
   conf = replaceSetting(conf, "port = 7777", `port = ${port}`);
   conf = replaceSetting(conf, "nofiles = 524288", "nofiles = 0");
-  writeConfig(conf, cfgPath);
+  writeConfig(conf);
 
   const relay = spawn("./strfry", ["--config", cfgPath, "relay"], { stdio: "ignore" });
   relayPid = relay.pid;
@@ -632,7 +617,7 @@ async function main() {
 
     conf = replaceSetting(conf, "maxMemoryBytes = 268435456", "maxMemoryBytes = 800000");
     conf = replaceSetting(conf, "ephemeralEventsLifetimeSeconds = 600", "ephemeralEventsLifetimeSeconds = 3");
-    writeConfig(conf, cfgPath);
+    writeConfig(conf);
     await delay(3_000);
 
     failed += await runTests(testsWithTightLimits);
@@ -640,7 +625,7 @@ async function main() {
     conf = replaceSetting(conf, "maxTotalPendingOutboundBytes = 268435456", `maxTotalPendingOutboundBytes = ${maxTotalPending}`);
     conf = replaceSetting(conf, "maxMemoryBytes = 800000", "maxMemoryBytes = 268435456");
     conf = replaceSetting(conf, "ephemeralEventsLifetimeSeconds = 3", "ephemeralEventsLifetimeSeconds = 600");
-    writeConfig(conf, cfgPath);
+    writeConfig(conf);
     await delay(3_000);
 
     failed += await runTests(testsUnderPressure);

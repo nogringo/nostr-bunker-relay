@@ -31,7 +31,6 @@ ADMIN_PUBKEY="$3"
 STRFRY_USER="strfry"
 STRFRY_GROUP="strfry"
 STRFRY_HOME="/var/lib/strfry"
-STRFRY_DB_DIR="${STRFRY_HOME}/strfry-db"
 STRFRY_CONFIG="/etc/strfry.conf"
 STRFRY_BUILD_DIR="/tmp/strfry-build"
 STRFRY_BINARY_PATH="/usr/local/bin/strfry"
@@ -45,8 +44,7 @@ echo "--- Installing dependencies ---"
 apt-get update
 apt-get install -y --no-install-recommends \
     git g++ make pkg-config libtool ca-certificates \
-    libssl-dev zlib1g-dev liblmdb-dev libflatbuffers-dev \
-    libsecp256k1-dev libzstd-dev
+    libssl-dev zlib1g-dev libsecp256k1-dev
 
 # 1.5. Configure swap
 echo "--- Checking and configuring swap space ---"
@@ -78,14 +76,7 @@ if ! id "$STRFRY_USER" >/dev/null 2>&1; then
     adduser --system --ingroup "$STRFRY_GROUP" --home "$STRFRY_HOME" --shell /usr/sbin/nologin --no-create-home "$STRFRY_USER"
 fi
 
-# 3. Create directories
-echo "--- Creating directories ---"
-mkdir -p "$STRFRY_HOME"
-mkdir -p "$STRFRY_DB_DIR"
-chown -R "$STRFRY_USER":"$STRFRY_GROUP" "$STRFRY_HOME"
-chmod 0750 "$STRFRY_DB_DIR"
-
-# 4. Build strfry
+# 3. Build strfry
 echo "--- Cloning and building strfry ---"
 if [ -d "$STRFRY_BUILD_DIR/.git" ]; then
     echo "Updating existing repository..."
@@ -107,17 +98,16 @@ else
     make -j$(nproc)
 fi
 
-# 5. Install strfry
+# 4. Install strfry
 echo "--- Installing strfry binary ---"
 systemctl stop strfry || true
 cp "$STRFRY_BUILD_DIR/strfry" "$STRFRY_BINARY_PATH"
 chmod 755 "$STRFRY_BINARY_PATH"
 
-# 6. Create config file
+# 5. Create config file
 echo "--- Creating config file ---"
 # nofiles can't be higher than LimitNOFILE in the systemd service
-sed -e "s|^db = .*|db = \"${STRFRY_DB_DIR}/\"|" \
-    -e "s|^\( *\)nofiles = .*|\1nofiles = 65536|" \
+sed -e "s|^\( *\)nofiles = .*|\1nofiles = 65536|" \
     -e "s|^\( *\)pubkey = .*|\1pubkey = \"${ADMIN_PUBKEY}\"|" \
     -e "s|^\( *\)contact = .*|\1contact = \"${ADMIN_EMAIL}\"|" \
     "$STRFRY_BUILD_DIR/strfry.conf" > "$STRFRY_CONFIG"
@@ -125,7 +115,7 @@ chown root:"$STRFRY_GROUP" "$STRFRY_CONFIG"
 chmod 640 "$STRFRY_CONFIG"
 
 
-# 7. Create systemd service
+# 6. Create systemd service
 echo "--- Creating systemd service ---"
 if [ ! -f /etc/systemd/system/strfry.service ]; then
     echo "Creating systemd service file /etc/systemd/system/strfry.service"
@@ -148,13 +138,13 @@ else
     echo "Service file /etc/systemd/system/strfry.service already exists, skipping creation."
 fi
 
-# 8. Enable and start service
+# 7. Enable and start service
 echo "--- Enabling and starting strfry service ---"
 systemctl daemon-reload
 systemctl enable strfry
 systemctl restart strfry
 
-# 9. Configure nginx and SSL
+# 8. Configure nginx and SSL
 echo "--- Configuring nginx and SSL ---"
 apt-get install -y nginx socat curl
 
@@ -265,7 +255,6 @@ echo
 echo "File locations:"
 echo "  - Binary:      ${STRFRY_BINARY_PATH}"
 echo "  - Config:      ${STRFRY_CONFIG}"
-echo "  - Database:    ${STRFRY_DB_DIR}"
 echo "  - Service:     /etc/systemd/system/strfry.service"
 echo
 echo "Logs are managed by systemd's journal."

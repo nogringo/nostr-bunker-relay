@@ -1,10 +1,13 @@
 BIN  ?= strfry
-APPS ?= dbutils relay
+APPS ?= relay
 OPT  ?= -O3 -g
 
 include golpe/rules.mk
 
-LDLIBS += -lsecp256k1 -lzstd
+# golpe doesn't regenerate these when the features in golpe.yaml change
+build/golpe.h build/main.cpp: golpe.yaml
+
+LDLIBS += -lsecp256k1
 ifeq ($(shell uname -s),Darwin)
 LDLIBS += -luv
 BREW_PREFIX    := $(shell brew --prefix 2>/dev/null)
@@ -23,7 +26,6 @@ LDFLAGS   += $(BREW_LIBS)
 export XCXXFLAGS += $(BREW_INCS)
 export XLDFLAGS  += $(BREW_LIBS)
 endif
-INCS += -Iexternal/negentropy/cpp
 
 build/StrfryTemplates.h: $(shell find src/tmpls/ -type f -name '*.tmpl')
 	PERL5LIB=golpe/vendor/ perl golpe/external/templar/templar.pl src/tmpls/ strfrytmpl $@

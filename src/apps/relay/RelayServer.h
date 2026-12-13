@@ -7,7 +7,6 @@
 #include <hoytech/time.h>
 #include <hoytech/hex.h>
 #include <hoytech/file_change_monitor.h>
-#include <SessionToken.h>
 #include <uWebSockets/src/uWS.h>
 #include <tao/json.hpp>
 
@@ -18,9 +17,7 @@
 #include "events.h"
 #include "filters.h"
 #include "jsonParseUtils.h"
-#include "Decompressor.h"
 #include "PrometheusMetrics.h"
-#include "AuthSession.h"
 #include "RateLimiter.h"
 #include "RemoteSigningStore.h"
 
@@ -33,11 +30,6 @@ struct MsgWebsocket : NonCopyable {
         std::string payload;
     };
 
-    struct SendBinary {
-        uint64_t connId;
-        std::string payload;
-    };
-
     struct SendEventToBatch {
         RecipientList list;
         std::string evJson;
@@ -46,7 +38,7 @@ struct MsgWebsocket : NonCopyable {
     struct GracefulShutdown {
     };
 
-    using Var = std::variant<Send, SendBinary, SendEventToBatch, GracefulShutdown>;
+    using Var = std::variant<Send, SendEventToBatch, GracefulShutdown>;
     Var msg;
     MsgWebsocket(Var &&msg_) : msg(std::move(msg_)) {}
 };
@@ -67,58 +59,11 @@ struct MsgIngester : NonCopyable {
     MsgIngester(Var &&msg_) : msg(std::move(msg_)) {}
 };
 
-struct MsgWriter : NonCopyable {
-    struct AddEvent {
-        uint64_t connId;
-        std::string ipAddr;
-        std::string packedStr;
-        std::string jsonStr;
-        Bytes32 authed;
-    };
-
-    struct CloseConn {
-        uint64_t connId;
-    };
-
-    using Var = std::variant<AddEvent, CloseConn>;
-    Var msg;
-    MsgWriter(Var &&msg_) : msg(std::move(msg_)) {}
-};
-
-struct MsgReqWorker : NonCopyable {
-    struct NewSub {
-        Subscription sub;
-    };
-
-    struct SetAuth {
-        uint64_t connId;
-        Bytes32 authed;
-    };
-
-    struct RemoveSub {
-        uint64_t connId;
-        SubId subId;
-    };
-
-    struct CloseConn {
-        uint64_t connId;
-    };
-
-    using Var = std::variant<NewSub, SetAuth, RemoveSub, CloseConn>;
-    Var msg;
-    MsgReqWorker(Var &&msg_) : msg(std::move(msg_)) {}
-};
-
 struct MsgReqMonitor : NonCopyable {
     struct NewSub {
         Subscription sub;
     };
 
-    struct SetAuth {
-        uint64_t connId;
-        Bytes32 authed;
-    };
-
     struct RemoveSub {
         uint64_t connId;
         SubId subId;
@@ -128,24 +73,18 @@ struct MsgReqMonitor : NonCopyable {
         uint64_t connId;
     };
 
-    struct DBChange {
-    };
-
-    struct NewRemoteSigningEvent {
+    struct NewEvent {
         RemoteSigningStore::EventPtr ev;
     };
 
-    using Var = std::variant<NewSub, SetAuth, RemoveSub, CloseConn, DBChange, NewRemoteSigningEvent>;
+    using Var = std::variant<NewSub, RemoveSub, CloseConn, NewEvent>;
     Var msg;
     MsgReqMonitor(Var &&msg_) : msg(std::move(msg_)) {}
 };
 
-struct RelayServerCtx {
+struct IngesterCtx {
     secp256k1_context *secpCtx = secp256k1_context_create(SECP256K1_CONTEXT_VERIFY);
     FilterValidator filterValidator;
-    WriteKindFilter writeKindFilter;
-    SessionToken::Generator challengeGenerator;
-    flat_hash_map<uint64_t, AuthSession> connIdToAuthSession;
 };
 
 struct RelayServer {
@@ -157,8 +96,6 @@ struct RelayServer {
 
     ThreadPool<MsgWebsocket> tpWebsocket;
     ThreadPool<MsgIngester> tpIngester;
-    ThreadPool<MsgWriter> tpWriter;
-    ThreadPool<MsgReqWorker> tpReqWorker;
     ThreadPool<MsgReqMonitor> tpReqMonitor;
     std::thread cronThread;
     std::thread signalHandlerThread;
@@ -168,15 +105,9 @@ struct RelayServer {
     void runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr);
 
     void runIngester(ThreadPool<MsgIngester>::Thread &thr);
-    void ingesterProcessEvent(lmdb::txn &txn, uint64_t connId, flat_hash_map<uint64_t, AuthSession*> &connIdToAuthStatus, std::string ipAddr, secp256k1_context *secpCtx, const tao::json::value &origJson, std::vector<MsgWriter> &output);
-    void ingesterProcessEvent(lmdb::txn &txn, RelayServerCtx &rsctx, uint64_t connId, std::string ipAddr, const tao::json::value &origJson, std::vector<MsgWriter> &output);
-    void ingesterProcessReq(lmdb::txn &txn, RelayServerCtx &rsctx, uint64_t connId, const std::string &ipAddr, const tao::json::value &arr, bool countOnly, std::string &outSubIdStr);
-    void ingesterProcessClose(lmdb::txn &txn, uint64_t connId, const tao::json::value &arr);
-    void ingesterProcessAuth(RelayServerCtx &rsctx, uint64_t connId, const tao::json::value &eventJson);
-
-    void runWriter(ThreadPool<MsgWriter>::Thread &thr);
-
-    void runReqWorker(ThreadPool<MsgReqWorker>::Thread &thr);
+    bool ingesterProcessEvent(IngesterCtx &ctx, uint64_t connId, const std::string &ipAddr, const tao::json::value &origJson);
+    void ingesterProcessReq(IngesterCtx &ctx, uint64_t connId, const std::string &ipAddr, const tao::json::value &arr, std::string &outSubIdStr);
+    void ingesterProcessClose(uint64_t connId, const tao::json::value &arr);
 
     void runReqMonitor(ThreadPool<MsgReqMonitor>::Thread &thr);
 
@@ -188,11 +119,6 @@ struct RelayServer {
 
     void sendToConn(uint64_t connId, std::string &&payload) {
         tpWebsocket.dispatch(0, MsgWebsocket{MsgWebsocket::Send{connId, std::move(payload)}});
-        hubTrigger->send();
-    }
-
-    void sendToConnBinary(uint64_t connId, std::string &&payload) {
-        tpWebsocket.dispatch(0, MsgWebsocket{MsgWebsocket::SendBinary{connId, std::move(payload)}});
         hubTrigger->send();
     }
 
@@ -221,16 +147,14 @@ struct RelayServer {
         PROM_INC_RELAY_MSG("NOTICE");
         LI << "sending error to [" << connId << "]: " << payload;
         auto reply = tao::json::value::array({ "NOTICE", std::string("ERROR: ") + payload });
-        tpWebsocket.dispatch(0, MsgWebsocket{MsgWebsocket::Send{connId, std::move(tao::json::to_string(reply))}});
-        hubTrigger->send();
+        sendToConn(connId, tao::json::to_string(reply));
     }
 
     void sendClosedError(uint64_t connId, const std::string &subId, std::string &&payload) {
         PROM_INC_RELAY_MSG("CLOSED");
         LI << "sending closed to [" << connId << "]: " << payload;
         auto reply = tao::json::value::array({ "CLOSED", subId, payload });
-        tpWebsocket.dispatch(0, MsgWebsocket{MsgWebsocket::Send{connId, std::move(tao::json::to_string(reply))}});
-        hubTrigger->send();
+        sendToConn(connId, tao::json::to_string(reply));
     }
 
     // Not logged, otherwise a client over its limit could fill the disk
@@ -242,15 +166,6 @@ struct RelayServer {
     void sendOKResponse(uint64_t connId, std::string_view eventIdHex, bool written, std::string_view message) {
         PROM_INC_RELAY_MSG("OK");
         auto reply = tao::json::value::array({ "OK", eventIdHex, written, message });
-        tpWebsocket.dispatch(0, MsgWebsocket{MsgWebsocket::Send{connId, std::move(tao::json::to_string(reply))}});
-        hubTrigger->send();
-    }
-
-    void sendAuthChallenge(uint64_t connId, std::string_view challenge) {
-        PROM_INC_RELAY_MSG("AUTH");
-        PrometheusMetrics::getInstance().authChallengesSentTotal.inc();
-        auto reply = tao::json::value::array({ "AUTH", challenge });
-        tpWebsocket.dispatch(0, MsgWebsocket{MsgWebsocket::Send{connId, std::move(tao::json::to_string(reply))}});
-        hubTrigger->send();
+        sendToConn(connId, tao::json::to_string(reply));
     }
 };

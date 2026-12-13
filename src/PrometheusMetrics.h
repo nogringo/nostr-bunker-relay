@@ -94,16 +94,9 @@ public:
     
     // Nostr relay message counters (messages FROM relay TO clients)
     LabeledCounter nostrRelayMessages;
-    
-    // Nostr event counters (by kind)
-    LabeledCounter nostrEventsByKind;
 
-    // Write path performance metrics
     Counter writtenEventsTotal;
-    Counter rejectedEventsTotal;
     Counter dupEventsTotal;
-    Counter writeTimeUs;  // total microseconds spent in write transactions
-    Gauge lastWriteBatchSize;
 
     // Connection tracking
     Gauge activeConnections;
@@ -112,12 +105,6 @@ public:
     Counter rateLimitedIpTotal;
     Counter rateLimitedRecipientTotal;
     Gauge remoteSigningStoredBytes;
-
-    // AUTH metrics
-    Counter authChallengesSentTotal;
-    Counter authSuccessTotal;
-    Counter authFailureTotal;
-    Gauge authenticatedConnections;
 
     // Generate Prometheus text format output
     std::string render() const {
@@ -138,35 +125,14 @@ public:
         for (const auto& [verb, count] : relayMsgs) {
             out << "nostr_relay_messages_total{verb=\"" << verb << "\"} " << count << "\n";
         }
-        
-        // Events by kind (incremented when an event is persisted as Written, not on ingress)
-        out << "# HELP nostr_events_total Total number of Nostr events persisted to the DB, by kind\n";
-        out << "# TYPE nostr_events_total counter\n";
-        auto events = nostrEventsByKind.getAll();
-        for (const auto& [kind, count] : events) {
-            out << "nostr_events_total{kind=\"" << kind << "\"} " << count << "\n";
-        }
 
-        // Write path metrics
-        out << "# HELP strfry_write_events_total Total events written to DB\n";
+        out << "# HELP strfry_write_events_total Events accepted\n";
         out << "# TYPE strfry_write_events_total counter\n";
         out << "strfry_write_events_total " << writtenEventsTotal.get() << "\n";
-
-        out << "# HELP strfry_write_rejected_total Total events rejected during write\n";
-        out << "# TYPE strfry_write_rejected_total counter\n";
-        out << "strfry_write_rejected_total " << rejectedEventsTotal.get() << "\n";
 
         out << "# HELP strfry_write_dups_total Total duplicate events skipped\n";
         out << "# TYPE strfry_write_dups_total counter\n";
         out << "strfry_write_dups_total " << dupEventsTotal.get() << "\n";
-
-        out << "# HELP strfry_write_time_microseconds_total Total time in write transactions\n";
-        out << "# TYPE strfry_write_time_microseconds_total counter\n";
-        out << "strfry_write_time_microseconds_total " << writeTimeUs.get() << "\n";
-
-        out << "# HELP strfry_write_batch_size Size of last write batch\n";
-        out << "# TYPE strfry_write_batch_size gauge\n";
-        out << "strfry_write_batch_size " << lastWriteBatchSize.get() << "\n";
 
         // Connection tracking
         out << "# HELP strfry_connections_current Current number of active WebSocket connections\n";
@@ -186,26 +152,9 @@ public:
         out << "strfry_rate_limited_total{limit=\"ip\"} " << rateLimitedIpTotal.get() << "\n";
         out << "strfry_rate_limited_total{limit=\"recipient\"} " << rateLimitedRecipientTotal.get() << "\n";
 
-        out << "# HELP strfry_remote_signing_stored_bytes Memory used by relay.remoteSigning.inMemory\n";
+        out << "# HELP strfry_remote_signing_stored_bytes Memory used by stored events\n";
         out << "# TYPE strfry_remote_signing_stored_bytes gauge\n";
         out << "strfry_remote_signing_stored_bytes " << remoteSigningStoredBytes.get() << "\n";
-
-        // AUTH metrics
-        out << "# HELP strfry_auth_challenges_sent_total AUTH challenges sent to clients\n";
-        out << "# TYPE strfry_auth_challenges_sent_total counter\n";
-        out << "strfry_auth_challenges_sent_total " << authChallengesSentTotal.get() << "\n";
-
-        out << "# HELP strfry_auth_success_total Successful AUTH responses\n";
-        out << "# TYPE strfry_auth_success_total counter\n";
-        out << "strfry_auth_success_total " << authSuccessTotal.get() << "\n";
-
-        out << "# HELP strfry_auth_failure_total Failed AUTH responses\n";
-        out << "# TYPE strfry_auth_failure_total counter\n";
-        out << "strfry_auth_failure_total " << authFailureTotal.get() << "\n";
-
-        out << "# HELP strfry_authenticated_connections_current Current number of AUTHed connections\n";
-        out << "# TYPE strfry_authenticated_connections_current gauge\n";
-        out << "strfry_authenticated_connections_current " << authenticatedConnections.get() << "\n";
 
         return out.str();
     }
@@ -219,4 +168,3 @@ private:
 // Convenience macros for incrementing metrics
 #define PROM_INC_CLIENT_MSG(verb) PrometheusMetrics::getInstance().nostrClientMessages.inc(verb)
 #define PROM_INC_RELAY_MSG(verb) PrometheusMetrics::getInstance().nostrRelayMessages.inc(verb)
-#define PROM_INC_EVENT_KIND(kind) PrometheusMetrics::getInstance().nostrEventsByKind.inc(kind)

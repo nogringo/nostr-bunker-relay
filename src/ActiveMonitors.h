@@ -22,12 +22,7 @@ struct ActiveMonitors : NonCopyable {
     using ConnMonitor = std::unordered_map<SubId, Monitor>;
     flat_hash_map<uint64_t, ConnMonitor> conns; // connId -> subId -> Monitor
 
-    struct MonitorItem {
-        Monitor *mon;
-        uint64_t latestEventId;
-    };
-
-    using MonitorSet = flat_hash_map<NostrFilter*, MonitorItem>;
+    using MonitorSet = flat_hash_map<NostrFilter*, Monitor*>;
     btree_map<Bytes32, MonitorSet> allIds;
     btree_map<Bytes32, MonitorSet> allAuthors;
     btree_map<std::string, MonitorSet> allTags;
@@ -44,9 +39,7 @@ struct ActiveMonitors : NonCopyable {
 
 
   public:
-    bool addSub(lmdb::txn &txn, Subscription &&sub, uint64_t currEventId) {
-        if (sub.latestEventId != currEventId) throw herr("sub not up to date");
-
+    bool addSub(Subscription &&sub) {
         {
             auto *existing = findMonitor(sub.connId, sub.subId);
             if (existing) removeSub(sub.connId, sub.subId);
@@ -62,7 +55,7 @@ struct ActiveMonitors : NonCopyable {
         auto subId = sub.subId;
         auto *m = &connMonitors.try_emplace(subId, sub).first->second;
 
-        installLookups(m, currEventId);
+        installLookups(m);
         return true;
     }
 
@@ -85,53 +78,20 @@ struct ActiveMonitors : NonCopyable {
         conns.erase(connId);
     }
 
-    void process(lmdb::txn &txn, defaultDb::environment::View_Event &ev, const std::function<void(RecipientList &&, uint64_t)> &cb) {
+    // Events must be processed in seq order
+    RecipientList process(PackedEventView packed, uint64_t seq) {
         RecipientList recipients;
 
         auto processMonitorSet = [&](MonitorSet &ms){
-            for (auto &[f, item] : ms) {
-                if (item.latestEventId >= ev.primaryKeyId || item.mon->sub.latestEventId >= ev.primaryKeyId) continue;
-                item.latestEventId = ev.primaryKeyId;
+            for (auto &[f, mon] : ms) {
+                auto &sub = mon->sub;
+                if (sub.latestSeq >= seq || !f->doesMatch(packed)) continue;
 
-                if (f->doesMatch(PackedEventView(ev.buf))) {
-                    recipients.emplace_back(item.mon->sub.connId, item.mon->sub.subId);
-                    item.mon->sub.latestEventId = ev.primaryKeyId;
-                    continue;
-                }
+                recipients.emplace_back(sub.connId, sub.subId);
+                sub.latestSeq = seq;
             }
         };
 
-        forEachMonitorSet(PackedEventView(ev.buf), processMonitorSet);
-
-        if (recipients.size()) {
-            cb(std::move(recipients), ev.primaryKeyId);
-        }
-    }
-
-    // These events aren't in the DB, so they are ordered by seq instead of levId
-    RecipientList processRemoteSigningEvent(PackedEventView packed, uint64_t seq) {
-        RecipientList recipients;
-
-        forEachMonitorSet(packed, [&](MonitorSet &ms){
-            for (auto &[f, item] : ms) {
-                auto &sub = item.mon->sub;
-                if (sub.latestRemoteSigningSeq >= seq || !f->doesMatch(packed)) continue;
-
-                recipients.emplace_back(sub.connId, sub.subId);
-                sub.latestRemoteSigningSeq = seq;
-            }
-        });
-
-        return recipients;
-    }
-
-
-  private:
-    template <typename F>
-    void forEachMonitorSet(PackedEventView packed, F &&processMonitorSet) {
-        // Exact-key lookup only: installLookups keys monitors by id / author / tagSpec /
-        // kind string. Prior code used upper_bound + prev + equality predicate; with
-        // unique btree keys that is equivalent to find() without std::function per call.
         auto lookupMonitors = [&]<typename T>(btree_map<T, MonitorSet> &m, const T &key) {
             auto it = m.find(key);
             if (it != m.end()) processMonitorSet(it->second);
@@ -148,8 +108,12 @@ struct ActiveMonitors : NonCopyable {
         lookupMonitors(allKinds, packed.kind());
 
         processMonitorSet(allOthers);
+
+        return recipients;
     }
 
+
+  private:
     Monitor *findMonitor(uint64_t connId, const SubId &subId) {
         auto f1 = conns.find(connId);
         if (f1 == conns.end()) return nullptr;
@@ -160,33 +124,33 @@ struct ActiveMonitors : NonCopyable {
         return &f2->second;
     }
 
-    void installLookups(Monitor *m, uint64_t currEventId) {
+    void installLookups(Monitor *m) {
         for (auto &f : m->sub.filterGroup.filters) {
             if (f.ids) {
                 for (size_t i = 0; i < f.ids->size(); i++) {
                     auto res = allIds.try_emplace(Bytes32(f.ids->at(i)));
-                    res.first->second.try_emplace(&f, MonitorItem{m, currEventId});
+                    res.first->second.try_emplace(&f, m);
                 }
             } else if (f.authors) {
                 for (size_t i = 0; i < f.authors->size(); i++) {
                     auto res = allAuthors.try_emplace(Bytes32(f.authors->at(i)));
-                    res.first->second.try_emplace(&f, MonitorItem{m, currEventId});
+                    res.first->second.try_emplace(&f, m);
                 }
             } else if (f.tags.size()) {
                 for (const auto &[tagName, filterSet] : f.tags) {
                     for (size_t i = 0; i < filterSet.size(); i++) {
                         auto &tagSpec = getTagSpec(tagName, filterSet.at(i));
                         auto res = allTags.try_emplace(tagSpec);
-                        res.first->second.try_emplace(&f, MonitorItem{m, currEventId});
+                        res.first->second.try_emplace(&f, m);
                     }
                 }
             } else if (f.kinds) {
                 for (size_t i = 0; i < f.kinds->size(); i++) {
                     auto res = allKinds.try_emplace(f.kinds->at(i));
-                    res.first->second.try_emplace(&f, MonitorItem{m, currEventId});
+                    res.first->second.try_emplace(&f, m);
                 }
             } else {
-                allOthers.try_emplace(&f, MonitorItem{m, currEventId});
+                allOthers.try_emplace(&f, m);
             }
         }
     }

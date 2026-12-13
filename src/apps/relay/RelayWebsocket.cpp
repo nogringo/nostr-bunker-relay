@@ -2,7 +2,6 @@
 
 #include "StrfryTemplates.h"
 #include "app_git_version.h"
-#include "Favicon.h"
 #include "Bech32Utils.h"
 #include "PrometheusMetrics.h"
 
@@ -13,7 +12,7 @@ static std::string preGenerateHttpResponse(const std::string &contentType, const
     output += std::string("Content-Type: ") + contentType + "\r\n";
     output += "Access-Control-Allow-Origin: *\r\n";
     output += "Connection: keep-alive\r\n";
-    output += "Server: strfry\r\n";
+    output += "Server: nostr-bunker-relay\r\n";
     output += std::string("Content-Length: ") + std::to_string(content.size()) + "\r\n";
     output += extraHeaders;
     output += "\r\n";
@@ -66,7 +65,6 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
 
     uint64_t nextConnectionId = 1;
     bool gracefulShutdown = false;
-    bool exitWhenEmpty = false;
     uint64_t serverStart = ::time(nullptr);
 
     std::string tempBuf;
@@ -74,12 +72,7 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
 
 
     auto supportedNips = []{
-        tao::json::value output = tao::json::value::array({ 1, 2, 4, 9, 11, 28, 40, 59, 70 });
-
-        if (cfg().relay__auth__enabled && cfg().relay__auth__serviceUrl.size() > 0) output.push_back(42);
-        if (cfg().relay__maxFilterLimitCount > 0) output.push_back(45);
-
-        std::sort(output.get_array().begin(), output.get_array().end());
+        tao::json::value output = tao::json::value::array({ 1, 11, 46 });
 
         if (cfg().relay__info__nips.size() == 0) return output;
 
@@ -106,7 +99,7 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
 
             tao::json::value nip11 = tao::json::value({
                 { "supported_nips", supportedNips() },
-                { "software", "git+https://github.com/hoytech/strfry.git" },
+                { "software", "git+https://github.com/nogringo/nostr-bunker-relay.git" },
                 { "version", APP_GIT_VERSION },
                 { "limitation", tao::json::value({
                     { "max_message_length", cfg().relay__maxWebsocketPayloadSize },
@@ -172,63 +165,6 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
         return std::string_view(rendered); // memory only valid until next call
     };
 
-    auto getNodeInfoHttpResponse = [ver = uint64_t(0), rendered = std::string("")](std::string host) mutable {
-        if (ver != cfg().version()) {
-            tao::json::value nodeinfo = tao::json::value({
-                { "links", tao::json::value::array({
-                    tao::json::value({
-                        { "rel", "http://nodeinfo.diaspora.software/ns/schema/2.1" },
-                        { "href", "https://" + host + "/nodeinfo/2.1" },
-                    }),
-                }) },
-            });
-
-            rendered = preGenerateHttpResponse("application/json", tao::json::to_string(nodeinfo));
-            ver = cfg().version();
-        }
-
-        return std::string_view(rendered); // memory only valid until next call
-    };
-
-    auto getNodeInfo21HttpResponse = [ver = uint64_t(0), rendered = std::string("")]() mutable {
-        if (ver != cfg().version()) {
-            // https://github.com/jhass/nodeinfo/blob/main/schemas/2.1/schema.json
-            tao::json::value nodeinfo = tao::json::value({
-                { "version", "2.1" },
-                { "software", tao::json::value({
-                    { "name", "strfry" },
-                    { "version", APP_GIT_VERSION },
-                    { "repository", "https://github.com/hoytech/strfry"},
-                    { "homepage", "https://github.com/hoytech/strfry"},
-                }) },
-                { "protocols", tao::json::value::array({
-                    "nostr",
-                }) },
-                { "services", tao::json::value({
-                    { "inbound", tao::json::value::array({}) },
-                    { "outbound", tao::json::value::array({}) },
-                }) },
-                { "openRegistrations", false },
-                { "usage", tao::json::value({
-                    { "users", tao::json::value({}) },
-                }) },
-                { "metadata", tao::json::value({
-                    { "features", tao::json::value::array({
-                        "nostr_relay",
-                    }) },
-                }) },
-            });
-
-            rendered = preGenerateHttpResponse("application/json", tao::json::to_string(nodeinfo));
-            ver = cfg().version();
-        }
-
-        return std::string_view(rendered); // memory only valid until next call
-    };
-
-    std::string faviconResponse = preGenerateHttpResponse("image/x-icon", favicon(), "Cache-Control: public, max-age=31536000\r\n");
-
-
     {
         int extensionOptions = 0;
 
@@ -243,7 +179,6 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
     hubGroup->onHttpRequest([&](uWS::HttpResponse *res, uWS::HttpRequest req, char *data, size_t length, size_t remainingBytes){
         LI << "HTTP request for [" << req.getUrl().toString() << "]";
 
-        std::string host = req.getHeader("host").toString();
         std::string url = req.getUrl().toString();
 
         if (url == "/metrics") {
@@ -251,14 +186,6 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
             auto metrics = PrometheusMetrics::getInstance().render();
             auto response = preGenerateHttpResponse("text/plain; version=0.0.4", metrics);
             res->write(response.data(), response.size());
-        } else if (url == "/.well-known/nodeinfo") {
-            auto nodeInfo = getNodeInfoHttpResponse(host);
-            res->write(nodeInfo.data(), nodeInfo.size());
-        } else if (url == "/nodeinfo/2.1") {
-            auto nodeInfo = getNodeInfo21HttpResponse();
-            res->write(nodeInfo.data(), nodeInfo.size());
-        } else if (url == "/favicon.ico") {
-            res->write(faviconResponse.data(), faviconResponse.size());
         } else if (req.getHeader("accept").toStringView() == "application/nostr+json") {
             auto info = getServerInfoHttpResponse();
             res->write(info.data(), info.size());
@@ -325,14 +252,6 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
         else c->disconnected = true;
 
         PrometheusMetrics::getInstance().activeConnections.dec();
-
-        if (exitWhenEmpty) {
-            LI << "Graceful shutdown in progress: " << connIdToConnection.size() << " connections remaining";
-            if (connIdToConnection.size() == 0) {
-                LW << "All connections closed, shutting down";
-                ::exit(0);
-            }
-        }
     });
 
     hubGroup->onMessage2([&](uWS::WebSocket<uWS::SERVER> *ws, char *message, size_t length, uWS::OpCode opCode, size_t compressedSize) {
@@ -432,8 +351,6 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
         for (auto &newMsg : newMsgs) {
             if (auto msg = std::get_if<MsgWebsocket::Send>(&newMsg.msg)) {
                 doSend(msg->connId, msg->payload, uWS::OpCode::TEXT);
-            } else if (auto msg = std::get_if<MsgWebsocket::SendBinary>(&newMsg.msg)) {
-                doSend(msg->connId, msg->payload, uWS::OpCode::BINARY);
             } else if (auto msg = std::get_if<MsgWebsocket::SendEventToBatch>(&newMsg.msg)) {
                 tempBuf.reserve(13 + MAX_SUBID_SIZE + msg->evJson.size());
                 tempBuf.resize(10 + MAX_SUBID_SIZE);
@@ -455,21 +372,16 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
 
                 LW << "Initiating graceful shutdown: " << connIdToConnection.size() << " connections remaining";
 
-                if (cfg().relay__remoteSigning__inMemory) {
-                    // The new process can't see our NIP-46 events, nor we its own. A signer that stayed
-                    // here would miss all requests from clients that are already there.
-                    std::string reason = "relay is restarting, please reconnect";
-                    hubGroup->close(1012, reason.data(), reason.size());
+                // The new process can't see our events, nor we its own. A signer that stayed here
+                // would miss all requests from clients that are already there.
+                std::string reason = "relay is restarting, please reconnect";
+                hubGroup->close(1012, reason.data(), reason.size());
 
-                    auto *timer = new uS::Timer(hub.getLoop());
-                    timer->start([](uS::Timer *){
-                        LW << "Connections closed, shutting down";
-                        ::exit(0);
-                    }, 3'000, 0); // time to flush responses that are still queued
-                } else {
-                    exitWhenEmpty = true;
-                    hubGroup->stopListening();
-                }
+                auto *timer = new uS::Timer(hub.getLoop());
+                timer->start([](uS::Timer *){
+                    LW << "Connections closed, shutting down";
+                    ::exit(0);
+                }, 3'000, 0); // time to flush responses that are still queued
             }
         }
     };

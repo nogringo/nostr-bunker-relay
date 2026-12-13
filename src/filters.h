@@ -4,6 +4,7 @@
 #include "golpe.h"
 
 #include "jsonParseUtils.h"
+#include "PackedEvent.h"
 
 
 struct FilterSetBytes : NonCopyable {
@@ -119,11 +120,8 @@ struct NostrFilter : NonCopyable {
     uint64_t until = MAX_U64;
     uint64_t limit = MAX_U64;
     bool neverMatch = false;
-    bool indexOnlyScans = false;
 
     explicit NostrFilter(const tao::json::value &filterObj, uint64_t maxFilterLimit) {
-        uint64_t numMajorFields = 0;
-
         if (!filterObj.is_object()) throw herr("provided filter is not an object");
 
         for (const auto &[k, v] : filterObj.get_object()) {
@@ -137,7 +135,6 @@ struct NostrFilter : NonCopyable {
                     neverMatch = true;
                     continue;
                 }
-                numMajorFields++;
 
                 try {
                     ids.emplace(v, true, 32, 32);
@@ -150,7 +147,6 @@ struct NostrFilter : NonCopyable {
                     neverMatch = true;
                     continue;
                 }
-                numMajorFields++;
 
                 try {
                     authors.emplace(v, true, 32, 32);
@@ -163,7 +159,6 @@ struct NostrFilter : NonCopyable {
                     neverMatch = true;
                     continue;
                 }
-                numMajorFields++;
 
                 try {
                     kinds.emplace(v);
@@ -176,7 +171,6 @@ struct NostrFilter : NonCopyable {
                     neverMatch = true;
                     continue;
                 }
-                numMajorFields++;
 
                 try {
                     if (k.size() == 2) {
@@ -207,8 +201,6 @@ struct NostrFilter : NonCopyable {
         if (tags.size() > cfg().relay__maxTagsPerFilter) throw herr("too many tags in filter"); // O(N^2) in matching, so prevent it from being too large
 
         if (limit > maxFilterLimit) limit = maxFilterLimit;
-
-        indexOnlyScans = (numMajorFields <= 1) || (numMajorFields == 2 && authors && kinds);
     }
 
     bool doesMatchTimes(uint64_t created) const {
@@ -241,10 +233,6 @@ struct NostrFilter : NonCopyable {
         }
 
         return true;
-    }
-
-    bool isFullDbQuery() {
-        return !ids && !authors && !kinds && tags.size() == 0;
     }
 };
 
@@ -295,10 +283,6 @@ struct NostrFilterGroup : NonCopyable {
 
     size_t size() const {
         return filters.size();
-    }
-
-    bool isFullDbQuery() {
-        return size() == 1 && filters[0].isFullDbQuery();
     }
 };
 
@@ -360,19 +344,5 @@ struct FilterValidator : NonCopyable {
                 }
             }
         }
-    }
-};
-
-struct WriteKindFilter : NonCopyable {
-    uint64_t configVer = 0;
-    flat_hash_set<uint64_t> allowedKinds;
-
-    bool isAllowed(uint64_t kind) {
-        if (configVer != cfg().version()) {
-            parseCommaSeparatedKinds(cfg().relay__writePolicy__allowedKinds, allowedKinds);
-            configVer = cfg().version();
-        }
-
-        return allowedKinds.empty() || allowedKinds.contains(kind);
     }
 };

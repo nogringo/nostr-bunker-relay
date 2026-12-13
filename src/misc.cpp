@@ -4,7 +4,6 @@
 #include <netinet/in.h>
 #endif
 #include <stdio.h>
-#include <signal.h>
 
 #include <algorithm>
 #include <string>
@@ -89,43 +88,6 @@ std::string renderPercent(double p) {
     return std::string(buf);
 }
 
-
-
-uint64_t parseUint64(const std::string &s) {
-    auto digitChar = [](char c){
-        return c >= '0' && c <= '9';
-    };
-
-    if (!std::all_of(s.begin(), s.end(), digitChar)) throw herr("non-digit character");
-
-    return std::stoull(s);
-}
-
-
-
-uint64_t getDBVersion(lmdb::txn &txn) {
-    uint64_t dbVersion;
-
-    {
-        auto s = env.lookup_Meta(txn, 1);
-
-        if (s) {
-            dbVersion = s->dbVersion();
-        } else {
-            dbVersion = 0;
-        }
-    }
-
-    return dbVersion;
-}
-
-
-void exitOnSigPipe() {
-    struct sigaction act;
-    memset(&act, 0, sizeof act);
-    act.sa_sigaction = [](int, siginfo_t*, void*){ ::exit(1); };
-    if (sigaction(SIGPIPE, &act, nullptr)) throw herr("couldn't run sigaction(): ", strerror(errno));
-}
 
 
 void parseCommaSeparatedKinds(std::string_view str, flat_hash_set<uint64_t> &out) {

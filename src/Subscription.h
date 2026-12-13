@@ -47,21 +47,18 @@ namespace std {
 
 
 struct Subscription : NonCopyable {
-    Subscription(uint64_t connId_, const std::string &subId_, NostrFilterGroup filterGroup_, bool countOnly_ = false)
-        : connId(connId_), subId(subId_), filterGroup(std::move(filterGroup_)), countOnly(countOnly_) {}
+    Subscription(uint64_t connId_, const std::string &subId_, NostrFilterGroup filterGroup_)
+        : connId(connId_), subId(subId_), filterGroup(std::move(filterGroup_)) {}
 
     // Params
 
     uint64_t connId;
     SubId subId;
     NostrFilterGroup filterGroup;
-    bool countOnly;
 
     // State
 
-    uint64_t latestEventId = MAX_U64;
-    uint64_t latestRemoteSigningSeq = 0;
-    std::string ipAddr;
+    uint64_t latestSeq = 0; // last event of RemoteSigningStore this subscription has seen
 };
 
 

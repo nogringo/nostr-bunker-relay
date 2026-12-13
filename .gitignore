@@ -2,7 +2,6 @@
 *.d
 *.o
 /strfry
-/strfry-db/*.mdb
 .vscode/*
 node_modules/
 .DS_Store

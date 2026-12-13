@@ -42,7 +42,7 @@ While you wait for your server to provision, go to your DNS provider and point a
         cd strfry
 
         # Install compilation dependencies
-        sudo apt install -y git build-essential libyaml-perl libtemplate-perl libregexp-grammars-perl libssl-dev zlib1g-dev liblmdb-dev libflatbuffers-dev libsecp256k1-dev libzstd-dev ufw
+        sudo apt install -y git build-essential libyaml-perl libtemplate-perl libregexp-grammars-perl libssl-dev zlib1g-dev libsecp256k1-dev ufw
 
         # Build it
         git submodule update --init
@@ -72,12 +72,6 @@ Note, at this point your nginx will just try to pass all connections to a nonexi
 - Create user 
 
         sudo useradd -M -s /usr/sbin/nologin strfry
-
-- Create data directory
-
-        sudo mkdir /var/lib/strfry
-        sudo chown strfry:strfry /var/lib/strfry
-        sudo chmod 755 /var/lib/strfry 
 
 
 ### Sample NGINX Starter Config
@@ -111,8 +105,6 @@ Signers stay connected all the time, and each one uses two nginx connections (cl
         }
 
 ### Install strfry.conf
-
-Edit the `db = "./strfry-db/"` line to: `db = "/var/lib/strfry/"`
 
 Check system hard limit `ulimit -Hn` 
 

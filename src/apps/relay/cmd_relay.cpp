@@ -1,5 +1,8 @@
+#include <errno.h>
 #include <pthread.h>
 #include <signal.h>
+#include <string.h>
+#include <sys/resource.h>
 
 #include <docopt.h>
 
@@ -27,13 +30,41 @@ static void checkConfig() {
     }
 
     if (cfg().events__rejectEphemeralEventsOlderThanSeconds >= cfg().events__ephemeralEventsLifetimeSeconds) {
-        LW << "rejectEphemeralEventsOlderThanSeconds is >= ephemeralEventsLifetimeSeconds, which could result in unnecessary disk activity";
+        LW << "rejectEphemeralEventsOlderThanSeconds is >= ephemeralEventsLifetimeSeconds, so some events will expire as soon as they are accepted";
     }
+}
+
+static void setRLimits() {
+    if (!cfg().relay__nofiles) return;
+    struct rlimit curr;
+
+    if (getrlimit(RLIMIT_NOFILE, &curr)) throw herr("couldn't call getrlimit: ", strerror(errno));
+
+#if defined(__FreeBSD__) || defined(__APPLE__)
+    LI << "getrlimit NOFILES limit current " <<  curr.rlim_cur << " with max of " <<  curr.rlim_max;
+    if (cfg().relay__nofiles > curr.rlim_max) {
+        LI << "Unable to set NOFILES limit to " << cfg().relay__nofiles << ", exceeds max of " << curr.rlim_max;
+        if (curr.rlim_cur < curr.rlim_max) {
+            LI << "Setting NOFILES limit to max of " << curr.rlim_max;
+            curr.rlim_cur = curr.rlim_max;
+        }
+    }
+    else curr.rlim_cur = cfg().relay__nofiles;
+    LI << "setrlimit NOFILES limit to " <<  curr.rlim_cur;
+#else
+    if (cfg().relay__nofiles > curr.rlim_max) throw herr("Unable to set NOFILES limit to ", cfg().relay__nofiles, ", exceeds max of ", curr.rlim_max);
+
+    curr.rlim_cur = cfg().relay__nofiles;
+#endif
+
+    if (setrlimit(RLIMIT_NOFILE, &curr)) throw herr("Failed setting NOFILES limit to ", cfg().relay__nofiles, ": ", strerror(errno));
 }
 
 
 void cmd_relay(const std::vector<std::string> &subArgs) {
     docopt::docopt(USAGE, subArgs, true, "");
+
+    setRLimits();
 
     RelayServer s;
     s.run();
@@ -54,14 +85,6 @@ void RelayServer::run() {
 
     tpIngester.init("Ingester", cfg().relay__numThreads__ingester, [this](auto &thr){
         runIngester(thr);
-    });
-
-    tpWriter.init("Writer", 1, [this](auto &thr){
-        runWriter(thr);
-    });
-
-    tpReqWorker.init("ReqWorker", cfg().relay__numThreads__reqWorker, [this](auto &thr){
-        runReqWorker(thr);
     });
 
     tpReqMonitor.init("ReqMonitor", cfg().relay__numThreads__reqMonitor, [this](auto &thr){

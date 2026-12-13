@@ -25,7 +25,7 @@ jobs:
       - name: Install dependencies
         run: |
           brew update
-          brew install pkg-config libtool openssl zlib lmdb flatbuffers secp256k1 zstd libuv perl
+          brew install pkg-config libtool openssl zlib secp256k1 libuv perl
 
       - name: Build strfry
         run: |

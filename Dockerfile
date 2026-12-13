@@ -16,10 +16,7 @@ RUN \
     ca-certificates \
     libressl-dev \
     zlib-dev \
-    lmdb-dev \
-    flatbuffers-dev \
-    libsecp256k1-dev \
-    zstd-dev
+    libsecp256k1-dev
 
 COPY . .
 
@@ -36,12 +33,10 @@ WORKDIR /app
 
 RUN \
   apk --no-cache add \
-    lmdb \
-    flatbuffers \
+    libstdc++ \
     libsecp256k1 \
-    libb2 \
-    zstd \
     libressl \
+    zlib \
   && rm -rf /var/cache/apk/*
 
 # Create a non-root user for security
@@ -53,7 +48,6 @@ USER strfry
 
 COPY --from=build --chown=strfry:strfry /build/strfry /app/strfry
 COPY --from=build --chown=strfry:strfry /build/strfry.conf /app/strfry.conf
-COPY --from=build --chown=strfry:strfry /build/strfry-db /app/strfry-db
 
 EXPOSE 7777
 

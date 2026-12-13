@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -36,9 +37,8 @@ inline Bytes32 getRemoteSigningRecipient(PackedEventView packed) {
 
 // Keeps NIP-46 events in memory, so that a recipient that is briefly offline can still get them.
 //
-// Each event gets an increasing seq, which plays the same role as levId for events in the DB:
-// subscriptions remember the last seq they have seen, so that nothing is lost or sent twice in
-// between the initial query (ReqWorker) and live delivery (ReqMonitor).
+// Each event gets an increasing seq. Subscriptions remember the last seq they have seen, so that
+// nothing is lost or sent twice in between the initial query (Ingester) and live delivery (ReqMonitor).
 
 struct RemoteSigningStore : NonCopyable {
     struct Event {
@@ -96,8 +96,8 @@ struct RemoteSigningStore : NonCopyable {
         return idToSeq.contains(Bytes32(id));
     }
 
-    // Returns nullptr if the event is a duplicate
-    EventPtr add(std::string packedStr, std::string jsonStr) {
+    // Returns nullptr if the event is a duplicate. onAdded runs under the lock, so that it sees events in seq order.
+    EventPtr add(std::string packedStr, std::string jsonStr, const std::function<void(const EventPtr &)> &onAdded) {
         PackedEventView packed(packedStr);
         Bytes32 id(packed.id());
         auto recipient = getRemoteSigningRecipient(packed);
@@ -114,6 +114,8 @@ struct RemoteSigningStore : NonCopyable {
         byRecipient.try_emplace({ recipient, seq }, ev);
         byExpiration.emplace(expiresAt, seq);
         numBytes += ev->memoryUsed();
+
+        onAdded(ev);
 
         while (numBytes > cfg().relay__remoteSigning__maxMemoryBytes && events.size()) remove(events.begin()->second);
 

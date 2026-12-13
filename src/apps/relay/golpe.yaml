@@ -12,28 +12,15 @@ config:
     default: 524288
     noReload: true
   - name: relay__realIpHeader
-    desc: "HTTP header that contains the client's real IP, before reverse proxying (ie x-real-ip) (MUST be all lower-case)"
-    default: ""
-
-  - name: relay__auth__enabled
-    desc: "Enable NIP-42 authentication"
-    default: true
-  - name: relay__auth__serviceUrl
-    desc: "External relay URL (beginning with wss://). Required in order to validate challenge responses."
-    default: ""
-  - name: relay__auth__restrictedReadKinds
-    desc: "Comma-separated list of event kinds that require NIP-42 AUTH to read via REQ/COUNT. Example for DMs: '4,1059'."
-    default: "4, 1059"
-  - name: relay__auth__restrictReadToInvolvedPubkey
-    desc: "When a filter matches restrictedReadKinds, also require the authenticated pubkey to appear in its 'authors' or '#p' set."
-    default: true
+    desc: "HTTP header that contains the client's real IP, before reverse proxying (MUST be all lower-case). The reverse proxy MUST overwrite this header, otherwise rateLimit can be bypassed, or all clients share one budget"
+    default: "x-real-ip"
 
   - name: relay__info__name
     desc: "NIP-11: Name of this server. Short/descriptive (< 30 characters)"
-    default: "strfry default"
+    default: "Nostr bunker relay"
   - name: relay__info__description
     desc: "NIP-11: Detailed information about relay, free-form"
-    default: "This is a strfry instance."
+    default: "Relay dedicated to NIP-46 remote signing. Only accepts kind 24133."
   - name: relay__info__pubkey
     desc: "NIP-11: Administrative nostr pubkey (in npub or 32-byte HEX format), for contact purposes"
     default: ""
@@ -56,12 +43,12 @@ config:
     desc: "NIP-11: Terms of service URL"
     default: ""
   - name: relay__info__nips
-    desc: "List of supported lists as JSON array, or empty string to use default. Example: \"[1,2]\""
+    desc: "List of supported NIPs as JSON array, or empty string to use default. Example: \"[1,2]\""
     default: ""
 
   - name: relay__maxWebsocketPayloadSize
     desc: "Maximum accepted incoming websocket frame size (should be larger than max event)"
-    default: 131072
+    default: 393216
     noReload: true
   - name: relay__maxReqFilterSize
     desc: "Maximum number of filters allowed in a REQ"
@@ -73,66 +60,46 @@ config:
   - name: relay__enableTcpKeepalive
     desc: "If TCP keep-alive should be enabled (detect dropped connections to upstream reverse proxy)"
     default: false
-  - name: relay__queryTimesliceBudgetMicroseconds
-    desc: "How much uninterrupted CPU time a REQ query should get during its DB scan"
-    default: 10000
   - name: relay__maxFilterLimit
-    desc: "Maximum records that can be returned per filter"
-    default: 500
+    desc: "Maximum records that can be returned per filter. Keep maxFilterLimit * maxEventSize below maxPendingOutboundBytes, otherwise a flooded signer gets disconnected"
+    default: 100
   - name: relay__maxTagsPerFilter
     desc: "Maximum number of tag filters allowed per filter (O(N^2) in matching, so keep it small)"
     default: 3
-  - name: relay__maxFilterLimitCount
-    desc: "Maximum records that can be counted by a COUNT request (set 0 to disable COUNT)"
-    default: 1000000
   - name: relay__maxSubsPerConnection
     desc: "Maximum number of subscriptions (concurrent REQs) a connection can have open at any time"
     default: 200
   - name: relay__maxPendingOutboundBytes
-    desc: "Per-connection cap on unsent outbound bytes buffered inside the websocket library (0 = unlimited). Default 33554432 (32 MiB) aligns with worst-case outbound for one maximal filter under default maxFilterLimit * maxEventSize. Connections exceeding this are terminated to bound memory used by slow/stalled clients."
+    desc: "Per-connection cap on unsent outbound bytes buffered inside the websocket library (0 = unlimited). 33554432 (32 MiB) covers the worst-case single REQ burst (maxFilterLimit * maxEventSize). Connections exceeding this are terminated to bound memory used by slow/stalled clients."
     default: 33554432
+  - name: relay__maxTotalPendingOutboundBytes
+    desc: "Cap on the sum of that backlog across all connections (0 = unlimited), so that many slow clients can't each sit just under maxPendingOutboundBytes and exhaust memory together. When exceeded, slow connections are terminated, starting with the IP that has the most unsent bytes"
+    default: 268435456
 
-  - name: relay__remoteSigning__inMemory
-    desc: "Keep NIP-46 events (kind 24133) in memory instead of writing them to the DB. Faster, and leaves no trace on disk of who talks to whom. Pending requests are lost on restart, and processes sharing a port don't see each other's events"
-    default: false
   - name: relay__remoteSigning__maxMemoryBytes
-    desc: "When NIP-46 events use more memory than this, the oldest ones are dropped. Doesn't affect live delivery"
+    desc: "When stored events use more memory than this, the oldest ones are dropped. Doesn't affect live delivery"
     default: 268435456
 
   - name: relay__rateLimit__ipPerMinute
-    desc: "Messages (EVENT/REQ/COUNT) accepted per minute from an IPv4 address or IPv6 /64, counted in units of 4 KiB. Responses to NIP-46 requests are free. Rejected messages (invalid, duplicate, etc) have a separate budget of the same size (0 = unlimited)"
-    default: 0
+    desc: "Messages (EVENT/REQ) accepted per minute from an IPv4 address or IPv6 /64, counted in units of 4 KiB. Responses to NIP-46 requests are free. Rejected messages (invalid, duplicate, etc) have a separate budget of the same size (0 = unlimited)"
+    default: 3000
   - name: relay__rateLimit__ipBurst
-    desc: "How many units an IP that has been idle can send at once"
+    desc: "How many units an IP that has been idle can send at once. Apps can ask for thousands of decryptions when opening DMs"
     default: 5000
   - name: relay__rateLimit__strangersPerMinute
     desc: "NIP-46 messages accepted per minute for a given recipient from keys it hasn't written to recently, counted in units of 4 KiB. Refunded when the recipient answers (0 = unlimited)"
-    default: 0
+    default: 120
   - name: relay__rateLimit__strangersBurst
     desc: "How many unanswered units from strangers a recipient can get at once. A single IP can only use about half of it"
     default: 1000
 
-  - name: relay__maxTotalPendingOutboundBytes
-    desc: "Cap on the sum of unsent outbound bytes across all connections (0 = unlimited). When exceeded, slow connections are terminated, starting with the IP that has the most unsent bytes. Backstops many slow clients that each stay under maxPendingOutboundBytes"
-    default: 0
-
-  - name: relay__writePolicy__allowedKinds
-    desc: "Comma-separated list of event kinds that clients can publish (empty = all allowed)"
-    default: ""
-  - name: relay__writePolicy__plugin
-    desc: "If non-empty, path to an executable script that implements the writePolicy plugin logic"
-    default: ""
-  - name: relay__writePolicy__timeoutSeconds
-    desc: "Number of seconds to wait for a plugin to respond"
-    default: 10
-
   - name: relay__compression__enabled
-    desc: "Use permessage-deflate compression if supported by client. Reduces bandwidth, but slight increase in CPU"
-    default: true
+    desc: "Use permessage-deflate compression if supported by client. Encrypted payloads compress poorly, and it costs memory per connection"
+    default: false
     noReload: true
   - name: relay__compression__slidingWindow
     desc: "Maintain a sliding window buffer for each connection. Improves compression, but uses more memory"
-    default: true
+    default: false
     noReload: true
 
   - name: relay__logging__dumpInAll
@@ -144,32 +111,25 @@ config:
   - name: relay__logging__dumpInReqs
     desc: "Dump all incoming REQ/CLOSE messages"
     default: false
-  - name: relay__logging__dbScanPerf
-    desc: "Log performance metrics for initial REQ database scans"
-    default: false
   - name: relay__logging__invalidEvents
     desc: "Log reason for invalid event rejection? Can be disabled to silence excessive logging"
     default: true
 
   - name: relay__numThreads__ingester
-    desc: Ingester threads: route incoming requests, validate events/sigs
-    default: 3
-    noReload: true
-  - name: relay__numThreads__reqWorker
-    desc: reqWorker threads: Handle initial DB scan for events
+    desc: "Ingester threads: route incoming requests, validate events/sigs, send stored events to new subscriptions"
     default: 3
     noReload: true
   - name: relay__numThreads__reqMonitor
-    desc: reqMonitor threads: Handle filtering of new events
+    desc: "reqMonitor threads: Handle filtering of new events"
     default: 3
     noReload: true
 
   - name: relay__filterValidation__enabled
     desc: "Enable strict filter validation for REQ messages"
-    default: false
+    default: true
   - name: relay__filterValidation__maxFiltersPerReq
     desc: "Maximum number of filters allowed per REQ (when validation enabled)"
-    default: 3
+    default: 20
   - name: relay__filterValidation__minFiltersPerReq
     desc: "Minimum number of filters required per REQ (when validation enabled)"
     default: 1
@@ -180,8 +140,8 @@ config:
     desc: "Comma-separated list of allowed kinds (empty = all allowed)"
     default: ""
   - name: relay__filterValidation__requireAuthorOrTag
-    desc: "Require at least one author, p tag, or e tag in each filter"
-    default: false
+    desc: "Require at least one author, p tag, or e tag in each filter, so that clients can't list who talks to whom"
+    default: true
   - name: relay__filterValidation__maxAuthorOrTagValues
     desc: "Maximum number of authors, p tags, or e tags that satisfies requireAuthorOrTag"
-    default: 1
+    default: 100

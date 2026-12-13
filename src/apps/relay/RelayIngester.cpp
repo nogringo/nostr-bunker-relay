@@ -1,6 +1,5 @@
 #include "RelayServer.h"
 #include "jsonParseUtils.h"
-#include "ReadRestrictor.h"
 
 
 static std::string getEventIdForReply(const tao::json::value &event) {
@@ -8,14 +7,10 @@ static std::string getEventIdForReply(const tao::json::value &event) {
 }
 
 void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
-    RelayServerCtx rsctx;
+    IngesterCtx ctx;
 
     while(1) {
         auto newMsgs = thr.inbox.pop_all();
-
-        auto txn = env.txn_ro();
-
-        std::vector<MsgWriter> writerMsgs;
 
         for (auto &newMsg : newMsgs) {
             if (auto msg = std::get_if<MsgIngester::ClientMessage>(&newMsg.msg)) {
@@ -33,47 +28,35 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
                     if (msg->payload.starts_with('[')) {
                         auto payload = tao::json::from_string(msg->payload);
 
-                        if (cfg().relay__logging__dumpInAll) LI << "[" << msg->connId << "] dumpInAll: " << msg->payload; 
+                        if (cfg().relay__logging__dumpInAll) LI << "[" << msg->connId << "] dumpInAll: " << msg->payload;
 
                         auto &arr = jsonGetArray(payload, "message is not an array");
                         if (arr.size() < 2) throw herr("too few array elements");
 
                         auto &cmd = jsonGetString(arr[0], "first element not a command like REQ");
 
-                        if ((cmd == "EVENT" || cmd == "AUTH") && rateLimiter.hasTooManyRejections(msg->ipAddr)) {
+                        if (cmd == "EVENT" && rateLimiter.hasTooManyRejections(msg->ipAddr)) {
                             PROM_INC_CLIENT_MSG(cmd);
                             PrometheusMetrics::getInstance().rateLimitedIpTotal.inc();
                             sendOKResponse(msg->connId, getEventIdForReply(arr[1]), false, "rate-limited: too many rejected messages from your IP");
                         } else if (cmd == "EVENT") {
                             PROM_INC_CLIENT_MSG(cmd);
-                            if (cfg().relay__logging__dumpInEvents) LI << "[" << msg->connId << "] dumpInEvent: " << msg->payload; 
+                            if (cfg().relay__logging__dumpInEvents) LI << "[" << msg->connId << "] dumpInEvent: " << msg->payload;
 
-                            size_t numAccepted = writerMsgs.size();
+                            bool accepted = false;
 
                             try {
-                                ingesterProcessEvent(txn, rsctx, msg->connId, msg->ipAddr, arr[1], writerMsgs);
+                                accepted = ingesterProcessEvent(ctx, msg->connId, msg->ipAddr, arr[1]);
                             } catch (std::exception &e) {
                                 sendOKResponse(msg->connId, getEventIdForReply(arr[1]),
                                                false, std::string("invalid: ") + e.what());
                                 if (cfg().relay__logging__invalidEvents) LI << "Rejected invalid event: " << e.what();
                             }
 
-                            if (writerMsgs.size() == numAccepted) rateLimiter.addRejection(msg->ipAddr, msg->payload.size());
-                        } else if (cmd == "AUTH") {
+                            if (!accepted) rateLimiter.addRejection(msg->ipAddr, msg->payload.size());
+                        } else if (cmd == "REQ") {
                             PROM_INC_CLIENT_MSG(cmd);
-                            if (cfg().relay__logging__dumpInAll) LI << "[" << msg->connId << "] dumpInAuth: " << msg->payload;
-
-                            try {
-                                ingesterProcessAuth(rsctx, msg->connId, arr[1]);
-                            } catch (std::exception &e) {
-                                PrometheusMetrics::getInstance().authFailureTotal.inc();
-                                sendOKResponse(msg->connId, getEventIdForReply(arr[1]),
-                                               false, std::string("error: ") + e.what());
-                                rateLimiter.addRejection(msg->ipAddr, msg->payload.size());
-                            }
-                        } else if (cmd == "REQ" || cmd == "COUNT") {
-                            PROM_INC_CLIENT_MSG(cmd);
-                            if (cfg().relay__logging__dumpInReqs) LI << "[" << msg->connId << "] dumpInReq: " << msg->payload; 
+                            if (cfg().relay__logging__dumpInReqs) LI << "[" << msg->connId << "] dumpInReq: " << msg->payload;
 
                             std::string subIdStr;
 
@@ -84,17 +67,17 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
                                     continue;
                                 }
 
-                                ingesterProcessReq(txn, rsctx, msg->connId, msg->ipAddr, arr, cmd == "COUNT", subIdStr);
+                                ingesterProcessReq(ctx, msg->connId, msg->ipAddr, arr, subIdStr);
                             } catch (std::exception &e) {
                                 if (subIdStr.size()) sendClosedError(msg->connId, subIdStr, std::string("bad req: ") + e.what());
                                 else sendNoticeError(msg->connId, std::string("bad req: ") + e.what());
                             }
                         } else if (cmd == "CLOSE") {
                             PROM_INC_CLIENT_MSG(cmd);
-                            if (cfg().relay__logging__dumpInReqs) LI << "[" << msg->connId << "] dumpInReq: " << msg->payload; 
+                            if (cfg().relay__logging__dumpInReqs) LI << "[" << msg->connId << "] dumpInReq: " << msg->payload;
 
                             try {
-                                ingesterProcessClose(txn, msg->connId, arr);
+                                ingesterProcessClose(msg->connId, arr);
                             } catch (std::exception &e) {
                                 rejectWithNotice(std::string("bad close: ") + e.what());
                             }
@@ -112,262 +95,97 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
                 }
             } else if (auto msg = std::get_if<MsgIngester::CloseConn>(&newMsg.msg)) {
                 auto connId = msg->connId;
-
-                PrometheusMetrics::getInstance().authenticatedConnections.dec();
-                rsctx.connIdToAuthSession.erase(connId);
-
-                tpWriter.dispatch(connId, MsgWriter{MsgWriter::CloseConn{connId}});
-                tpReqWorker.dispatch(connId, MsgReqWorker{MsgReqWorker::CloseConn{connId}});
+                tpReqMonitor.dispatch(connId, MsgReqMonitor{MsgReqMonitor::CloseConn{connId}});
             }
-        }
-
-        if (writerMsgs.size()) {
-            tpWriter.dispatchMulti(0, writerMsgs);
         }
     }
 }
 
-void RelayServer::ingesterProcessEvent(lmdb::txn &txn, RelayServerCtx &rsctx, uint64_t connId, std::string ipAddr, const tao::json::value &origJson, std::vector<MsgWriter> &output) {
-    std::string packedStr, jsonStr;
-
-    parseAndVerifyEvent(origJson, rsctx.secpCtx, true, true, packedStr, jsonStr);
-
+// Returns false if the event was rejected
+bool RelayServer::ingesterProcessEvent(IngesterCtx &ctx, uint64_t connId, const std::string &ipAddr, const tao::json::value &origJson) {
+    std::string packedStr = nostrJsonToPackedEvent(origJson);
     PackedEventView packed(packedStr);
-    Bytes32 authedPubkey;
+    auto idHex = to_hex(packed.id());
 
-    if (!rsctx.writeKindFilter.isAllowed(packed.kind())) {
-        sendOKResponse(connId, to_hex(packed.id()), false, "blocked: event kind not accepted by this relay");
-        return;
+    // Before verifying the signature, so that other kinds cost as little as possible
+    if (packed.kind() != NIP46_KIND) {
+        sendOKResponse(connId, idHex, false, "blocked: event kind not accepted by this relay");
+        return false;
     }
 
-    {
-        // discard reposts that embed protected events
-        if (packed.kind() == 6 || packed.kind() == 16) {
-            if (origJson.at("content").get_string().find("[\"-\"]") != std::string::npos) {
-                auto idHex = to_hex(packed.id());
-                LI << "Repost embedded a protected event, blocking: " << idHex;
-                sendOKResponse(connId, idHex, false, "blocked: reposts can't embed protected events");
-                return;
-            }
-        }
-
-        bool foundProtected = false;
-
-        packed.foreachTag([&](char tagName, std::string_view){
-            if (tagName == '-') {
-                foundProtected = true;
-                return false;
-            }
-            return true;
-        });
-
-        if (foundProtected) {
-            // NIP-70 protected events must be rejected unless published by an authenticated public key
-            // that matches the event author, so we do all the AUTH flow here
-
-            auto idHex = to_hex(packed.id());
-
-            if (!cfg().relay__auth__enabled) {
-                LI << "[" << connId << "] Protected event and auth disabled, rejecting: " << idHex;
-                sendOKResponse(connId, idHex, false, "blocked: event marked as protected");
-                return;
-            }
-
-            if (cfg().relay__auth__serviceUrl.empty()) {
-                // If we don't have a serviceUrl, just fail
-                LI << "[" << connId << "] Protected event and no serviceUrl configured, rejecting: " << idHex;
-                sendOKResponse(connId, idHex, false, "blocked: event marked as protected");
-                return;
-            }
-
-            auto it = rsctx.connIdToAuthSession.find(connId);
-
-            if (it == rsctx.connIdToAuthSession.end()) {
-                // we haven't sent an AUTH event for this, so first we generate a challenge for this connection
-                auto challenge = rsctx.challengeGenerator.get();
-                
-                rsctx.connIdToAuthSession.emplace(connId, challenge);
-
-                LI << "[" << connId << "] Protected event, requesting AUTH: " << idHex;
-                sendAuthChallenge(connId, challenge);
-                sendOKResponse(connId, idHex, false, "auth-required: event marked as protected");
-                return;
-            }
-
-            const auto &as = it->second;
-
-            if (!as.isAuthed()) {
-                // not authenticated
-                LI << "[" << connId << "] Protected event, AUTH already requested: " << idHex;
-                sendOKResponse(connId, idHex, false, "auth-required: event marked as protected");
-                return;
-            } else if (as.authed != packed.pubkey()) {
-                // authenticated as someone else
-                sendOKResponse(connId, idHex, false, "restricted: must be published by the author");
-                return;
-            }
-
-            // otherwise we proceed to accept the event
-            authedPubkey = as.authed;
-        }
+    if (isProtectedEvent(packed)) {
+        sendOKResponse(connId, idHex, false, "blocked: event marked as protected");
+        return false;
     }
 
-    {
-        bool exists = remoteSigningStore.contains(packed.id()) || lookupEventById(txn, packed.id());
-        if (exists) {
-            auto hexId = to_hex(packed.id());
-            LI << "[" << connId << "] Duplicate event, skipping: " << hexId;
-            sendOKResponse(connId, hexId, true, "duplicate: have this event");
-            return;
-        }
+    verifyEventTimestamp(packed);
+    verifyNostrEvent(ctx.secpCtx, packed, origJson);
+    std::string jsonStr = normalizeEventJson(origJson);
+    auto recipient = getRemoteSigningRecipient(packed);
+
+    if (remoteSigningStore.contains(packed.id())) {
+        LI << "[" << connId << "] Duplicate event, skipping: " << idHex;
+        PrometheusMetrics::getInstance().dupEventsTotal.inc();
+        sendOKResponse(connId, idHex, true, "duplicate: have this event");
+        return false;
     }
 
-    if (packed.kind() == 24133) {
-        auto verdict = rateLimiter.allowRemoteSigningEvent(ipAddr, packed.pubkey(), getRemoteSigningRecipient(packed), jsonStr.size());
+    auto verdict = rateLimiter.allowRemoteSigningEvent(ipAddr, packed.pubkey(), recipient, jsonStr.size());
 
-        if (verdict == RateLimiter::Verdict::IpLimited) {
-            PrometheusMetrics::getInstance().rateLimitedIpTotal.inc();
-            sendOKResponse(connId, to_hex(packed.id()), false, "rate-limited: too many messages from your IP");
-            return;
-        } else if (verdict == RateLimiter::Verdict::RecipientLimited) {
-            PrometheusMetrics::getInstance().rateLimitedRecipientTotal.inc();
-            sendOKResponse(connId, to_hex(packed.id()), false, "rate-limited: recipient is getting too many messages from unknown keys");
-            return;
-        }
-    } else if (!rateLimiter.allowRequest(ipAddr, jsonStr.size())) {
+    if (verdict == RateLimiter::Verdict::IpLimited) {
         PrometheusMetrics::getInstance().rateLimitedIpTotal.inc();
-        sendOKResponse(connId, to_hex(packed.id()), false, "rate-limited: too many messages from your IP");
-        return;
+        sendOKResponse(connId, idHex, false, "rate-limited: too many messages from your IP");
+        return false;
+    } else if (verdict == RateLimiter::Verdict::RecipientLimited) {
+        PrometheusMetrics::getInstance().rateLimitedRecipientTotal.inc();
+        sendOKResponse(connId, idHex, false, "rate-limited: recipient is getting too many messages from unknown keys");
+        return false;
     }
 
-    output.emplace_back(MsgWriter{MsgWriter::AddEvent{connId, std::move(ipAddr), std::move(packedStr), std::move(jsonStr), authedPubkey}});
+    auto ev = remoteSigningStore.add(std::move(packedStr), std::move(jsonStr), [&](const RemoteSigningStore::EventPtr &added){
+        tpReqMonitor.dispatchToAll([&]{ return MsgReqMonitor{MsgReqMonitor::NewEvent{added}}; });
+    });
+
+    if (!ev) {
+        PrometheusMetrics::getInstance().dupEventsTotal.inc();
+        sendOKResponse(connId, idHex, true, "duplicate: have this event");
+        return false;
+    }
+
+    PrometheusMetrics::getInstance().writtenEventsTotal.inc();
+    sendOKResponse(connId, idHex, true, "");
+    return true;
 }
 
-void RelayServer::ingesterProcessReq(lmdb::txn &txn, RelayServerCtx &rsctx, uint64_t connId, const std::string &ipAddr, const tao::json::value &arr, bool countOnly, std::string &outSubIdStr) {
+void RelayServer::ingesterProcessReq(IngesterCtx &ctx, uint64_t connId, const std::string &ipAddr, const tao::json::value &arr, std::string &outSubIdStr) {
     if (arr.get_array().size() < 2 + 1) throw herr("arr too small");
     outSubIdStr = jsonGetString(arr[1], "subscription id was not a string");
     if (arr.get_array().size() > 2 + cfg().relay__maxReqFilterSize) throw herr("arr too big");
 
-    uint64_t maxFilterLimit;
-
-    if (countOnly) {
-        // + 1 so we can distinguish exact count versus limit exceeded
-        maxFilterLimit = cfg().relay__maxFilterLimitCount + 1;
-        if (maxFilterLimit == 1) throw herr("COUNT disabled");
-    } else {
-        maxFilterLimit = cfg().relay__maxFilterLimit;
-    }
-
-    NostrFilterGroup filterGroup = NostrFilterGroup::fromReq(arr, maxFilterLimit);
+    Subscription sub(connId, outSubIdStr, NostrFilterGroup::fromReq(arr));
 
     try {
-        rsctx.filterValidator.validate(filterGroup);
+        ctx.filterValidator.validate(sub.filterGroup);
     } catch (std::exception &e) {
         throw herr("filter validation failed: ", e.what());
     }
 
-    auto it = rsctx.connIdToAuthSession.find(connId);
-    bool hasSession = it != rsctx.connIdToAuthSession.end();
-    bool isAuthed = hasSession && !it->second.authed.isNull();
-    bool shouldRejectReq = false;
+    auto stored = remoteSigningStore.query(sub.filterGroup);
+    sub.latestSeq = stored.latestSeq;
 
-    if (countOnly) {
-        // COUNT can't be filtered per event, so a restricted-kind filter must be
-        // scoped to the client's own pubkeys via authors/#p.
-        shouldRejectReq = !ReadRestrictor::isFilterAllowedToCount(filterGroup, isAuthed ? it->second.authed : Bytes32());
-    } else {
-        // if the filter group contains no filter that has a kind that is not restricted,
-        // that means an unauthenticated client won't be able to see anything
-        if (ReadRestrictor::isFilterGroupFullyRestricted(filterGroup)) {
-            shouldRejectReq = !isAuthed;
-        }
+    for (const auto &ev : stored.events) {
+        if (!rateLimiter.allowStoredEvent(ipAddr, ev->jsonStr.size())) break;
+        sendEvent(connId, sub.subId, ev->jsonStr);
     }
 
-    if (shouldRejectReq) {
-        if (!hasSession) {
-            auto challenge = rsctx.challengeGenerator.get();
-            rsctx.connIdToAuthSession.emplace(connId, challenge);
-            LI << "[" << connId << "] Requesting initial AUTH";
-            sendAuthChallenge(connId, challenge);
-            sendClosedError(connId, outSubIdStr, "auth-required: requested filter requires authentication");
-        } else if (countOnly && isAuthed) {
-            sendClosedError(connId, outSubIdStr, "count-failed: can only count events you are involved in");
-        } else {
-            auto challenge = it->second.challengeSv();
-            sendAuthChallenge(connId, challenge);
-            sendClosedError(connId, outSubIdStr, "auth-required: requested filter requires authentication");
-        }
-        return;
-    }
+    PROM_INC_RELAY_MSG("EOSE");
+    sendToConn(connId, tao::json::to_string(tao::json::value::array({ "EOSE", sub.subId.str() })));
 
-    Subscription sub(connId, outSubIdStr, std::move(filterGroup), countOnly);
-    sub.ipAddr = ipAddr;
-
-    tpReqWorker.dispatch(connId, MsgReqWorker{MsgReqWorker::NewSub{std::move(sub)}});
+    tpReqMonitor.dispatch(connId, MsgReqMonitor{MsgReqMonitor::NewSub{std::move(sub)}});
 }
 
-void RelayServer::ingesterProcessClose(lmdb::txn &txn, uint64_t connId, const tao::json::value &arr) {
+void RelayServer::ingesterProcessClose(uint64_t connId, const tao::json::value &arr) {
     if (arr.get_array().size() != 2) throw herr("arr too small/big");
 
-    tpReqWorker.dispatch(connId, MsgReqWorker{MsgReqWorker::RemoveSub{connId, SubId(jsonGetString(arr[1], "CLOSE subscription id was not a string"))}});
-}
-
-static std::string normalizeRelayUrl(std::string_view url) {
-    auto pos = url.find("://");
-    if (pos != std::string_view::npos) url.remove_prefix(pos + 3);
-    pos = url.find_first_of("/?#");
-    if (pos != std::string_view::npos) url = url.substr(0, pos);
-    std::string result(url);
-    std::transform(result.begin(), result.end(), result.begin(), [](unsigned char c){ return std::tolower(c); });
-    return result;
-}
-
-void RelayServer::ingesterProcessAuth(RelayServerCtx &rsctx, uint64_t connId, const tao::json::value &eventJson) {
-    if (cfg().relay__auth__serviceUrl.empty()) throw herr("relay needs serviceUrl to be configured before AUTH can work");
-
-    std::string packedStr, jsonStr;
-    // Note: kind 22242 is ephemeral, so parseAndVerifyEvent() also applies
-    // the stricter ephemeral recency check here.
-    parseAndVerifyEvent(eventJson, rsctx.secpCtx, true, true, packedStr, jsonStr);
-
-    PackedEventView packed(packedStr);
-
-    if (packed.kind() != 22242) throw herr("wrong event kind, expected 22242");
-
-    auto it = rsctx.connIdToAuthSession.find(connId);
-    if (it == rsctx.connIdToAuthSession.end()) throw herr("no auth status available for connection");
-
-    auto &as = it->second;
-
-    if (as.isAuthed()) throw herr("already authenticated");
-
-    bool foundChallenge = false;
-    bool foundCorrectRelayUrl = false;
-
-    std::string normalizedServiceUrl = normalizeRelayUrl(cfg().relay__auth__serviceUrl);
-
-    for (const auto &tagj : eventJson.at("tags").get_array()) {
-        const auto &tag = tagj.get_array();
-        if (tag.size() < 2) continue;
-        const auto name = tag[0].as<std::string_view>();
-        const auto value = tag[1].as<std::string_view>();
-        if (name == "relay" && normalizeRelayUrl(value) == normalizedServiceUrl) {
-            foundCorrectRelayUrl = true;
-        } else if (name == "challenge" && value == as.challengeSv()) {
-            foundChallenge = true;
-        }
-    }
-
-    if (!foundChallenge) throw herr("challenge string mismatch");
-    if (!foundCorrectRelayUrl) throw herr("incorrect or missing relay tag, expected: " + cfg().relay__auth__serviceUrl);
-
-    // set the connection as authenticated with this pubkey
-    as.markAuthed(packed.pubkey());
-    tpReqWorker.dispatch(connId, MsgReqWorker{MsgReqWorker::SetAuth{connId, packed.pubkey()}});
-    tpReqMonitor.dispatch(connId, MsgReqMonitor{MsgReqMonitor::SetAuth{connId, packed.pubkey()}});
-    PrometheusMetrics::getInstance().authSuccessTotal.inc();
-    PrometheusMetrics::getInstance().authenticatedConnections.inc();
-
-    LI << "[" << connId << "] AUTHed as " << to_hex(packed.pubkey());
-    sendOKResponse(connId, to_hex(packed.id()), true, "successfully authenticated");
+    tpReqMonitor.dispatch(connId, MsgReqMonitor{MsgReqMonitor::RemoveSub{connId, SubId(jsonGetString(arr[1], "CLOSE subscription id was not a string"))}});
 }
