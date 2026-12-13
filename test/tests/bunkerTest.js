@@ -216,19 +216,27 @@ const tests = {
     expect(got.join() === [events[3], events[1], events[2]].map((e) => e.id).join(), `wrong events or order`);
   },
 
-  async "one IP can't download stored events in a loop, but stays live"() {
+  async "one IP can't download stored events in a loop, is told so, and can still listen"() {
     const target = newKey();
     const sender = await connectFrom("192.0.2.10");
     for (let i = 0; i < 10; i++) await publish(sender, rpcEvent(app, target, large));
 
     const client = await connectFrom("192.0.2.11");
     let numEvents = 0;
-    for (let i = 0; i < 15; i++) {
+    let refused;
+    for (let i = 0; i < 15 && !refused; i++) {
       const msgs = await subscribe(client, inbox(target));
-      expect(msgs.at(-1)[0] === "EOSE", "subscription was closed");
-      numEvents += msgs.length - 1;
+      if (msgs.at(-1)[0] === "CLOSED") refused = msgs;
+      else numEvents += msgs.length - 1;
     }
-    expect(numEvents >= 80 && numEvents < 100, `downloaded ${numEvents} events`);
+    expect(refused, "never refused");
+    expect(refused.length === 1 && refused[0][2].startsWith("rate-limited:"), `refused REQ got: ${JSON.stringify(refused).slice(0, 80)}`);
+    expect(numEvents >= 80 && numEvents % 10 === 0, `downloaded ${numEvents} events`);
+
+    // The refused REQ also closed the subscription it replaced
+    await publish(sender, rpcEvent(app, target));
+    const live = await subscribe(client, { ...inbox(target), limit: 0 });
+    expect(live.length === 1 && live[0][0] === "EOSE", "event delivered to the closed subscription");
 
     const event = rpcEvent(app, target);
     await publish(sender, event);

@@ -63,7 +63,7 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
                             try {
                                 if (!rateLimiter.allowRequest(msg->ipAddr, msg->payload.size())) {
                                     PrometheusMetrics::getInstance().rateLimitedIpTotal.inc();
-                                    if (arr[1].is_string()) sendClosedRateLimited(msg->connId, arr[1].get_string());
+                                    if (arr[1].is_string()) sendClosedRateLimited(msg->connId, arr[1].get_string(), "rate-limited: too many messages from your IP");
                                     continue;
                                 }
 
@@ -173,10 +173,16 @@ void RelayServer::ingesterProcessReq(IngesterCtx &ctx, uint64_t connId, const st
     auto stored = remoteSigningStore.query(sub.filterGroup);
     sub.latestSeq = stored.latestSeq;
 
-    for (const auto &ev : stored.events) {
-        if (!rateLimiter.allowStoredEvent(ipAddr, ev->jsonStr.size())) break;
-        sendEvent(connId, sub.subId, ev->jsonStr);
+    uint64_t storedBytes = 0;
+    for (const auto &ev : stored.events) storedBytes += ev->jsonStr.size();
+
+    if (!rateLimiter.allowStoredEvents(ipAddr, stored.events.size(), storedBytes)) {
+        PrometheusMetrics::getInstance().rateLimitedIpTotal.inc();
+        sendClosedRateLimited(connId, outSubIdStr, "rate-limited: too many stored events sent to your IP, try again later");
+        return;
     }
+
+    for (const auto &ev : stored.events) sendEvent(connId, sub.subId, ev->jsonStr);
 
     PROM_INC_RELAY_MSG("EOSE");
     sendToConn(connId, tao::json::to_string(tao::json::value::array({ "EOSE", sub.subId.str() })));

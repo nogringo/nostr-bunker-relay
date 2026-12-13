@@ -155,12 +155,23 @@ struct RelayServer {
         LI << "sending closed to [" << connId << "]: " << payload;
         auto reply = tao::json::value::array({ "CLOSED", subId, payload });
         sendToConn(connId, tao::json::to_string(reply));
+        removeSub(connId, subId);
     }
 
     // Not logged, otherwise a client over its limit could fill the disk
-    void sendClosedRateLimited(uint64_t connId, const std::string &subId) {
+    void sendClosedRateLimited(uint64_t connId, const std::string &subId, const std::string &reason) {
         PROM_INC_RELAY_MSG("CLOSED");
-        sendToConn(connId, tao::json::to_string(tao::json::value::array({ "CLOSED", subId, "rate-limited: too many messages from your IP" })));
+        sendToConn(connId, tao::json::to_string(tao::json::value::array({ "CLOSED", subId, reason })));
+        removeSub(connId, subId);
+    }
+
+    // After a CLOSED, the client considers the subscription closed, even if an earlier REQ opened it
+    void removeSub(uint64_t connId, const std::string &subId) {
+        try {
+            tpReqMonitor.dispatch(connId, MsgReqMonitor{MsgReqMonitor::RemoveSub{connId, SubId(subId)}});
+        } catch (std::exception &) {
+            // An invalid id can't have been subscribed
+        }
     }
 
     void sendOKResponse(uint64_t connId, std::string_view eventIdHex, bool written, std::string_view message) {

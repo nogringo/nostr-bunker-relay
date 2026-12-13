@@ -176,9 +176,17 @@ struct RateLimiter : NonCopyable {
 
     // Without this, a tiny REQ could trigger megabytes of stored events, over and over. This has its own
     // budget so that a signer with lots of pending requests can still open all its subscriptions.
-    bool allowStoredEvent(std::string_view ip, size_t numBytes) {
+    //
+    // All or nothing, so that a client knows when it didn't get every stored event, and can try again later.
+    bool allowStoredEvents(std::string_view ip, uint64_t numEvents, uint64_t numBytes) {
+        if (numEvents == 0) return true;
+
         std::lock_guard<std::mutex> lock(mutex);
-        return storedEventDownloads.consume(getIpKey(ip), getCost(numBytes), cfg().relay__rateLimit__ipPerMinute, cfg().relay__rateLimit__ipBurst, sweepAndGetTime());
+
+        // Capped, otherwise a backlog larger than the burst could never be fetched
+        uint64_t cost = std::min(numEvents + numBytes / 4096, cfg().relay__rateLimit__ipBurst);
+
+        return storedEventDownloads.consume(getIpKey(ip), cost, cfg().relay__rateLimit__ipPerMinute, cfg().relay__rateLimit__ipBurst, sweepAndGetTime());
     }
 
     // The event's signature must have been verified, otherwise anyone could spend a signer's prepaid units
