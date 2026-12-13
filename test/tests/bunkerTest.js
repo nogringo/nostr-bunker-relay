@@ -25,6 +25,7 @@ async function metric(name) {
 
 const slowClientTerminations = () => metric("bunker_relay_slow_client_terminations_total");
 const pendingOutbound = () => metric("bunker_relay_pending_outbound_bytes");
+const storedBytes = () => metric("bunker_relay_remote_signing_stored_bytes");
 
 function relayRssMB() {
   try {
@@ -448,6 +449,25 @@ const testsWithTightLimits = {
     await delay(3_100);
     const msgs = await subscribe(await connect(), inbox(target));
     expect(msgs.length === 1 && msgs[0][0] === "EOSE", "expired event was served");
+  },
+
+  async "an event dated in the future is still a duplicate after it expires"() {
+    const client = await connect();
+    const event = rpcEvent(app, newKey(), { skew: 600 });
+    await publish(client, event);
+    await delay(3_100);
+
+    // Expired events are only removed every 9 seconds
+    const before = await storedBytes();
+    let bytes = before;
+    for (let i = 0; i < 60 && bytes >= before; i++) {
+      await delay(200);
+      bytes = await storedBytes();
+    }
+    expect(bytes < before, "expired events were never removed");
+
+    const ok = await publish(client, event);
+    expect(ok[2] && ok[3].startsWith("duplicate:"), `replay accepted: ${ok}`);
   },
 };
 

@@ -67,23 +67,43 @@ struct RemoteSigningStore : NonCopyable {
 
   private:
     static constexpr size_t MAX_SCANNED_PER_QUERY = 10'000;
+    static constexpr size_t SEEN_ID_MEMORY = 150;
+
+    struct SeenId {
+        Bytes32 id;
+        uint64_t forgetAt;
+    };
 
     // Trees instead of hash tables because keys are chosen by untrusted clients (hash flooding)
 
     std::mutex mutex;
     btree_map<uint64_t, EventPtr> events; // seq -> event
-    btree_map<Bytes32, uint64_t> idToSeq;
     btree_map<std::pair<Bytes32, uint64_t>, EventPtr> byRecipient; // (recipient, seq) -> event
     btree_set<std::pair<uint64_t, uint64_t>> byExpiration; // (expiresAt, seq)
+
+    // Ids outlive their events, so that a replay is caught for as long as verifyEventTimestamp accepts it
+    btree_map<Bytes32, uint64_t> idToSeq;
+    btree_map<uint64_t, SeenId> seenIds; // seq -> id
+    btree_set<std::pair<uint64_t, uint64_t>> seenIdsByExpiration; // (forgetAt, seq)
+
     uint64_t latestSeq = 0;
     size_t numBytes = 0;
 
     void remove(EventPtr ev) {
         events.erase(ev->seq);
-        idToSeq.erase(Bytes32(ev->packed().id()));
         byRecipient.erase({ ev->recipient, ev->seq });
         byExpiration.erase({ ev->expiresAt, ev->seq });
         numBytes -= ev->memoryUsed();
+    }
+
+    void forget(uint64_t seq) {
+        if (auto it = events.find(seq); it != events.end()) remove(it->second);
+
+        const auto &seen = seenIds.at(seq);
+        idToSeq.erase(seen.id);
+        seenIdsByExpiration.erase({ seen.forgetAt, seq });
+        seenIds.erase(seq);
+        numBytes -= SEEN_ID_MEMORY;
     }
 
     static bool isNewer(const EventPtr &a, const EventPtr &b) {
@@ -103,6 +123,7 @@ struct RemoteSigningStore : NonCopyable {
         auto recipient = getRemoteSigningRecipient(packed);
         // Not from created_at alone, otherwise events dated in the future would be kept longer
         uint64_t expiresAt = std::min(packed.created_at(), hoytech::curr_time_s()) + cfg().events__ephemeralEventsLifetimeSeconds;
+        uint64_t forgetIdAt = std::max(expiresAt, packed.created_at() + cfg().events__rejectEphemeralEventsOlderThanSeconds + 1);
 
         std::lock_guard<std::mutex> lock(mutex);
 
@@ -114,11 +135,13 @@ struct RemoteSigningStore : NonCopyable {
         events.try_emplace(seq, ev);
         byRecipient.try_emplace({ recipient, seq }, ev);
         byExpiration.emplace(expiresAt, seq);
-        numBytes += ev->memoryUsed();
+        seenIds.try_emplace(seq, SeenId{ id, forgetIdAt });
+        seenIdsByExpiration.emplace(forgetIdAt, seq);
+        numBytes += ev->memoryUsed() + SEEN_ID_MEMORY;
 
         onAdded(ev);
 
-        while (numBytes > cfg().relay__remoteSigning__maxMemoryBytes && events.size()) remove(events.begin()->second);
+        while (numBytes > cfg().relay__remoteSigning__maxMemoryBytes && seenIds.size()) forget(seenIds.begin()->first);
 
         PrometheusMetrics::getInstance().remoteSigningStoredBytes.set(numBytes);
         return ev;
@@ -129,6 +152,7 @@ struct RemoteSigningStore : NonCopyable {
 
         uint64_t now = hoytech::curr_time_s();
         while (byExpiration.size() && byExpiration.begin()->first <= now) remove(events.at(byExpiration.begin()->second));
+        while (seenIdsByExpiration.size() && seenIdsByExpiration.begin()->first <= now) forget(seenIdsByExpiration.begin()->second);
 
         PrometheusMetrics::getInstance().remoteSigningStoredBytes.set(numBytes);
     }
