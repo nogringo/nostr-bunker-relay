@@ -32,6 +32,15 @@ static void checkConfig() {
     if (cfg().events__rejectEphemeralEventsOlderThanSeconds >= cfg().events__ephemeralEventsLifetimeSeconds) {
         LW << "rejectEphemeralEventsOlderThanSeconds is >= ephemeralEventsLifetimeSeconds, so some events will expire as soon as they are accepted";
     }
+
+    std::string_view bind = cfg().relay__bind;
+    bool isLoopback = bind.starts_with("127.") || bind == "::1" || bind == "localhost";
+
+    if (cfg().relay__realIpHeader.size() && !isLoopback) {
+        LW << "relay.bind is " << bind << " and relay.realIpHeader is " << cfg().relay__realIpHeader
+           << ": a client that reaches this port without going through the reverse proxy can put any IP in this header, and bypass the rate limits."
+           << " Make sure that only the proxy can reach this port, or set relay.realIpHeader to an empty string";
+    }
 }
 
 static void setRLimits() {

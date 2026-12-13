@@ -43,6 +43,12 @@ To upgrade, do the following:
 
 By default, it listens on port 7777 and only accepts connections from localhost. In production, put it behind a reverse proxy such as nginx, which handles TLS and passes the client's IP, as described in the [deployment guide](docs/DEPLOYMENT.md).
 
+## Docker
+
+An image is published at `ghcr.io/nogringo/nostr-bunker-relay`, tagged `latest` for the master branch. Its config listens on all interfaces, since connections to a container never come from its own localhost. To use your own config, mount it at `/etc/bunker-relay.conf` and keep `bind = "0.0.0.0"` in it.
+
+The relay trusts the `X-Real-IP` header, so only publish its port to a reverse proxy that overwrites it, for example on localhost: `-p 127.0.0.1:7777:7777`. See [sample-docker-compose.yaml](sample-docker-compose.yaml).
+
 ## Configuration
 
 The config file is searched in the following locations, and the first one found is used:
@@ -60,7 +66,7 @@ These are commonly changed settings:
 
 * `relay.bind`: By default it only listens for connections from localhost, which is what you want behind a reverse proxy. Use `0.0.0.0` to accept connections from any IP.
 * `relay.port`: By default this is `7777`.
-* `relay.realIpHeader`: The HTTP header that contains the client's IP, set by the reverse proxy. Rate limits are applied per IP, so the proxy must overwrite this header.
+* `relay.realIpHeader`: The HTTP header that contains the client's IP, set by the reverse proxy. Rate limits are applied per IP, so the proxy must overwrite this header, and clients must not be able to reach the relay without going through the proxy. If they can, set it to an empty string. The relay warns at startup when it listens on another interface than localhost and trusts this header.
 * `relay.info.name`, `relay.info.description`, etc: These are shown in the NIP-11 output and the HTML landing page. They tell users who runs this relay, and its policies.
 * `relay.rateLimit`: How much each IP can send, and how many messages a signer can get from keys it doesn't know.
 

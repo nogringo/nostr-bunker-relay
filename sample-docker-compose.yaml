@@ -2,6 +2,8 @@ services:
   nostr-bunker-relay:
     build: .
     volumes:
+      # Keep bind = "0.0.0.0" in this file
       - /path/to/bunker-relay.conf:/etc/bunker-relay.conf
     ports:
-      - "7777:7777"
+      # Only a local reverse proxy may reach the relay, since it trusts the X-Real-IP header
+      - "127.0.0.1:7777:7777"

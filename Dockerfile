@@ -1,6 +1,4 @@
-FROM alpine:3.18.3 AS build
-
-ENV TZ=Europe/London
+FROM alpine:3.25 AS build
 
 WORKDIR /build
 
@@ -11,10 +9,10 @@ RUN \
     g++ \
     make \
     perl \
-    pkgconfig \
+    pkgconf \
     libtool \
     ca-certificates \
-    libressl-dev \
+    openssl-dev \
     zlib-dev \
     libsecp256k1-dev
 
@@ -27,7 +25,10 @@ RUN make setup-golpe
 RUN --mount=type=cache,target=/build/.cache \
     make -j4
 
-FROM alpine:3.18.3
+# Outside connections to a container never come from its own localhost
+RUN sed -i 's/^\( *\)bind = .*/\1bind = "0.0.0.0"/' bunker-relay.conf
+
+FROM alpine:3.25
 
 WORKDIR /app
 
@@ -35,15 +36,13 @@ RUN \
   apk --no-cache add \
     libstdc++ \
     libsecp256k1 \
-    libressl \
+    libssl3 \
     zlib \
   && rm -rf /var/cache/apk/*
 
-# Create a non-root user for security
 RUN adduser -D -h /app -s /bin/sh bunker-relay && \
     chown -R bunker-relay:bunker-relay /app
 
-# Switch to the unprivileged user
 USER bunker-relay
 
 COPY --from=build --chown=bunker-relay:bunker-relay /build/bunker-relay /app/bunker-relay

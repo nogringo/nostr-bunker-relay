@@ -6,5 +6,7 @@ bunker-relay
 *.Dockerfile
 Dockerfile
 .gitignore
-
-
+test/node_modules/
+**/*.o
+**/*.d
+**/*.a
