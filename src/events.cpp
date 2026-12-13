@@ -1,3 +1,4 @@
+#include <ctime> // hoytech/time.h needs it but doesn't include it, which breaks the build on musl (Alpine)
 #include <hoytech/time.h>
 
 #include "events.h"
