@@ -45,7 +45,7 @@ By default, it listens on port 7777 and only accepts connections from localhost.
 
 ## Docker
 
-An image is published at `ghcr.io/nogringo/nostr-bunker-relay`, tagged `latest` for the master branch. Its config listens on all interfaces, since connections to a container never come from its own localhost. To use your own config, mount it at `/etc/bunker-relay.conf` and keep `bind = "0.0.0.0"` in it.
+An image is published at `ghcr.io/nogringo/nostr-bunker-relay`, tagged `latest` for the master branch, and with the version for releases. Its config listens on all interfaces, since connections to a container never come from its own localhost. To use your own config, mount it at `/etc/bunker-relay.conf` and keep `bind = "0.0.0.0"` in it.
 
 The relay trusts the `X-Real-IP` header, so only publish its port to a reverse proxy that overwrites it, for example on localhost: `-p 127.0.0.1:7777:7777`. See [sample-docker-compose.yaml](sample-docker-compose.yaml).
 
