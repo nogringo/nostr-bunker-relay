@@ -1,7 +1,7 @@
 /build/
 *.d
 *.o
-/strfry
+/bunker-relay
 .vscode/*
 node_modules/
 .DS_Store

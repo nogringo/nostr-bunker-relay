@@ -1,4 +1,4 @@
-BIN  ?= strfry
+BIN  ?= bunker-relay
 APPS ?= relay
 OPT  ?= -O3 -g
 

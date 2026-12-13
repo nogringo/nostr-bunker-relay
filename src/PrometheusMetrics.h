@@ -126,35 +126,35 @@ public:
             out << "nostr_relay_messages_total{verb=\"" << verb << "\"} " << count << "\n";
         }
 
-        out << "# HELP strfry_write_events_total Events accepted\n";
-        out << "# TYPE strfry_write_events_total counter\n";
-        out << "strfry_write_events_total " << writtenEventsTotal.get() << "\n";
+        out << "# HELP bunker_relay_write_events_total Events accepted\n";
+        out << "# TYPE bunker_relay_write_events_total counter\n";
+        out << "bunker_relay_write_events_total " << writtenEventsTotal.get() << "\n";
 
-        out << "# HELP strfry_write_dups_total Total duplicate events skipped\n";
-        out << "# TYPE strfry_write_dups_total counter\n";
-        out << "strfry_write_dups_total " << dupEventsTotal.get() << "\n";
+        out << "# HELP bunker_relay_write_dups_total Total duplicate events skipped\n";
+        out << "# TYPE bunker_relay_write_dups_total counter\n";
+        out << "bunker_relay_write_dups_total " << dupEventsTotal.get() << "\n";
 
         // Connection tracking
-        out << "# HELP strfry_connections_current Current number of active WebSocket connections\n";
-        out << "# TYPE strfry_connections_current gauge\n";
-        out << "strfry_connections_current " << activeConnections.get() << "\n";
+        out << "# HELP bunker_relay_connections_current Current number of active WebSocket connections\n";
+        out << "# TYPE bunker_relay_connections_current gauge\n";
+        out << "bunker_relay_connections_current " << activeConnections.get() << "\n";
 
-        out << "# HELP strfry_slow_client_terminations_total Connections closed for exceeding relay.maxPendingOutboundBytes\n";
-        out << "# TYPE strfry_slow_client_terminations_total counter\n";
-        out << "strfry_slow_client_terminations_total " << slowClientTerminations.get() << "\n";
+        out << "# HELP bunker_relay_slow_client_terminations_total Connections closed for exceeding relay.maxPendingOutboundBytes\n";
+        out << "# TYPE bunker_relay_slow_client_terminations_total counter\n";
+        out << "bunker_relay_slow_client_terminations_total " << slowClientTerminations.get() << "\n";
 
-        out << "# HELP strfry_pending_outbound_bytes Unsent outbound bytes across all connections\n";
-        out << "# TYPE strfry_pending_outbound_bytes gauge\n";
-        out << "strfry_pending_outbound_bytes " << pendingOutboundBytes.get() << "\n";
+        out << "# HELP bunker_relay_pending_outbound_bytes Unsent outbound bytes across all connections\n";
+        out << "# TYPE bunker_relay_pending_outbound_bytes gauge\n";
+        out << "bunker_relay_pending_outbound_bytes " << pendingOutboundBytes.get() << "\n";
 
-        out << "# HELP strfry_rate_limited_total Messages rejected by relay.rateLimit\n";
-        out << "# TYPE strfry_rate_limited_total counter\n";
-        out << "strfry_rate_limited_total{limit=\"ip\"} " << rateLimitedIpTotal.get() << "\n";
-        out << "strfry_rate_limited_total{limit=\"recipient\"} " << rateLimitedRecipientTotal.get() << "\n";
+        out << "# HELP bunker_relay_rate_limited_total Messages rejected by relay.rateLimit\n";
+        out << "# TYPE bunker_relay_rate_limited_total counter\n";
+        out << "bunker_relay_rate_limited_total{limit=\"ip\"} " << rateLimitedIpTotal.get() << "\n";
+        out << "bunker_relay_rate_limited_total{limit=\"recipient\"} " << rateLimitedRecipientTotal.get() << "\n";
 
-        out << "# HELP strfry_remote_signing_stored_bytes Memory used by stored events\n";
-        out << "# TYPE strfry_remote_signing_stored_bytes gauge\n";
-        out << "strfry_remote_signing_stored_bytes " << remoteSigningStoredBytes.get() << "\n";
+        out << "# HELP bunker_relay_remote_signing_stored_bytes Memory used by stored events\n";
+        out << "# TYPE bunker_relay_remote_signing_stored_bytes gauge\n";
+        out << "bunker_relay_remote_signing_stored_bytes " << remoteSigningStoredBytes.get() << "\n";
 
         return out.str();
     }

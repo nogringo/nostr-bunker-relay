@@ -15,15 +15,15 @@ concurrency:
 jobs:
   ubuntu:
     runs-on: ubuntu-latest
-    name: A job to build and run strfry on Ubuntu
+    name: Build and test on Ubuntu
 
     steps:
-      - name: Checkout strfry
+      - name: Checkout
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
-      - name: Build strfry
+      - name: Build
         run: |
           sudo apt update && sudo apt install -y --no-install-recommends \
           build-essential git g++ make pkg-config libtool ca-certificates \
@@ -32,8 +32,8 @@ jobs:
           make setup-golpe
           make -j$(nproc)
 
-          if ! [ -f ./strfry ]; then
-             echo "Strfry build failed."
+          if ! [ -f ./bunker-relay ]; then
+             echo "Build failed."
              exit 1
           fi
 

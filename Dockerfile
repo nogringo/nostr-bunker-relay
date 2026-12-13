@@ -40,16 +40,16 @@ RUN \
   && rm -rf /var/cache/apk/*
 
 # Create a non-root user for security
-RUN adduser -D -h /app -s /bin/sh strfry && \
-    chown -R strfry:strfry /app
+RUN adduser -D -h /app -s /bin/sh bunker-relay && \
+    chown -R bunker-relay:bunker-relay /app
 
 # Switch to the unprivileged user
-USER strfry
+USER bunker-relay
 
-COPY --from=build --chown=strfry:strfry /build/strfry /app/strfry
-COPY --from=build --chown=strfry:strfry /build/strfry.conf /app/strfry.conf
+COPY --from=build --chown=bunker-relay:bunker-relay /build/bunker-relay /app/bunker-relay
+COPY --from=build --chown=bunker-relay:bunker-relay /build/bunker-relay.conf /app/bunker-relay.conf
 
 EXPOSE 7777
 
-ENTRYPOINT ["/app/strfry"]
+ENTRYPOINT ["/app/bunker-relay"]
 CMD ["relay"]

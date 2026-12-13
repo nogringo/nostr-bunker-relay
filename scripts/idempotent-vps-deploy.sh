@@ -7,7 +7,7 @@ set -e
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 3 ]; then
     echo "Deploys nostr-bunker-relay to a fresh Ubuntu VPS."
-    echo "(Installs nginx, acme.sh, and builds strfry from scratch)"
+    echo "(Installs nginx, acme.sh, and builds the relay from scratch)"
     echo
     echo "Usage: $0 HOST [ADMIN_EMAIL] [ADMIN_PUBKEY]"
     echo "Example: $0 my-relay.example.com admin@example.com <32-byte-hex-pubkey>"
@@ -28,16 +28,15 @@ ADMIN_EMAIL="$2"
 ADMIN_PUBKEY="$3"
 
 # Variables
-STRFRY_USER="strfry"
-STRFRY_GROUP="strfry"
-STRFRY_HOME="/var/lib/strfry"
-STRFRY_CONFIG="/etc/strfry.conf"
-STRFRY_BUILD_DIR="/tmp/strfry-build"
-STRFRY_BINARY_PATH="/usr/local/bin/strfry"
-STRFRY_REPO_URL="https://github.com/nogringo/nostr-bunker-relay.git"
-STRFRY_REPO_VERSION="master"
+RELAY_USER="bunker-relay"
+RELAY_GROUP="bunker-relay"
+RELAY_CONFIG="/etc/bunker-relay.conf"
+RELAY_BUILD_DIR="/tmp/bunker-relay-build"
+RELAY_BINARY_PATH="/usr/local/bin/bunker-relay"
+RELAY_REPO_URL="https://github.com/nogringo/nostr-bunker-relay.git"
+RELAY_REPO_VERSION="master"
 
-echo "--- Starting strfry deployment on ${HOST} ---"
+echo "--- Starting nostr-bunker-relay deployment on ${HOST} ---"
 
 # 1. Install dependencies
 echo "--- Installing dependencies ---"
@@ -67,42 +66,42 @@ fi
 free -h
 
 # 2. Create user and group
-echo "--- Creating strfry user and group ---"
-if ! getent group "$STRFRY_GROUP" >/dev/null; then
-    addgroup --system "$STRFRY_GROUP"
+echo "--- Creating bunker-relay user and group ---"
+if ! getent group "$RELAY_GROUP" >/dev/null; then
+    addgroup --system "$RELAY_GROUP"
 fi
 
-if ! id "$STRFRY_USER" >/dev/null 2>&1; then
-    adduser --system --ingroup "$STRFRY_GROUP" --home "$STRFRY_HOME" --shell /usr/sbin/nologin --no-create-home "$STRFRY_USER"
+if ! id "$RELAY_USER" >/dev/null 2>&1; then
+    adduser --system --ingroup "$RELAY_GROUP" --home /nonexistent --shell /usr/sbin/nologin --no-create-home "$RELAY_USER"
 fi
 
-# 3. Build strfry
-echo "--- Cloning and building strfry ---"
-if [ -d "$STRFRY_BUILD_DIR/.git" ]; then
+# 3. Build the relay
+echo "--- Cloning and building the relay ---"
+if [ -d "$RELAY_BUILD_DIR/.git" ]; then
     echo "Updating existing repository..."
-    cd "$STRFRY_BUILD_DIR"
-    git remote set-url origin "$STRFRY_REPO_URL"
+    cd "$RELAY_BUILD_DIR"
+    git remote set-url origin "$RELAY_REPO_URL"
     git fetch
-    git reset --hard "origin/$STRFRY_REPO_VERSION"
+    git reset --hard "origin/$RELAY_REPO_VERSION"
     if git submodule status --recursive | grep -qE '^[+-U]'; then
         git submodule update --init --recursive
     fi
     make -j$(nproc)
 else
     echo "Cloning fresh repository..."
-    rm -rf "$STRFRY_BUILD_DIR"
-    git clone --branch "$STRFRY_REPO_VERSION" "$STRFRY_REPO_URL" "$STRFRY_BUILD_DIR"
-    cd "$STRFRY_BUILD_DIR"
+    rm -rf "$RELAY_BUILD_DIR"
+    git clone --branch "$RELAY_REPO_VERSION" "$RELAY_REPO_URL" "$RELAY_BUILD_DIR"
+    cd "$RELAY_BUILD_DIR"
     git submodule update --init --recursive
     make setup-golpe
     make -j$(nproc)
 fi
 
-# 4. Install strfry
-echo "--- Installing strfry binary ---"
-systemctl stop strfry || true
-cp "$STRFRY_BUILD_DIR/strfry" "$STRFRY_BINARY_PATH"
-chmod 755 "$STRFRY_BINARY_PATH"
+# 4. Install the relay
+echo "--- Installing the relay binary ---"
+systemctl stop bunker-relay || true
+cp "$RELAY_BUILD_DIR/bunker-relay" "$RELAY_BINARY_PATH"
+chmod 755 "$RELAY_BINARY_PATH"
 
 # 5. Create config file
 echo "--- Creating config file ---"
@@ -110,24 +109,24 @@ echo "--- Creating config file ---"
 sed -e "s|^\( *\)nofiles = .*|\1nofiles = 65536|" \
     -e "s|^\( *\)pubkey = .*|\1pubkey = \"${ADMIN_PUBKEY}\"|" \
     -e "s|^\( *\)contact = .*|\1contact = \"${ADMIN_EMAIL}\"|" \
-    "$STRFRY_BUILD_DIR/strfry.conf" > "$STRFRY_CONFIG"
-chown root:"$STRFRY_GROUP" "$STRFRY_CONFIG"
-chmod 640 "$STRFRY_CONFIG"
+    "$RELAY_BUILD_DIR/bunker-relay.conf" > "$RELAY_CONFIG"
+chown root:"$RELAY_GROUP" "$RELAY_CONFIG"
+chmod 640 "$RELAY_CONFIG"
 
 
 # 6. Create systemd service
 echo "--- Creating systemd service ---"
-if [ ! -f /etc/systemd/system/strfry.service ]; then
-    echo "Creating systemd service file /etc/systemd/system/strfry.service"
-    cat > /etc/systemd/system/strfry.service << 'SERVICE_EOF'
+if [ ! -f /etc/systemd/system/bunker-relay.service ]; then
+    echo "Creating systemd service file /etc/systemd/system/bunker-relay.service"
+    cat > /etc/systemd/system/bunker-relay.service << 'SERVICE_EOF'
 [Unit]
-Description=strfry nostr relay
+Description=nostr-bunker-relay
 After=network.target
 
 [Service]
-User=strfry
-Group=strfry
-ExecStart=/usr/local/bin/strfry relay --config /etc/strfry.conf
+User=bunker-relay
+Group=bunker-relay
+ExecStart=/usr/local/bin/bunker-relay relay --config /etc/bunker-relay.conf
 Restart=on-failure
 LimitNOFILE=65536
 
@@ -135,14 +134,14 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 SERVICE_EOF
 else
-    echo "Service file /etc/systemd/system/strfry.service already exists, skipping creation."
+    echo "Service file /etc/systemd/system/bunker-relay.service already exists, skipping creation."
 fi
 
 # 7. Enable and start service
-echo "--- Enabling and starting strfry service ---"
+echo "--- Enabling and starting the relay service ---"
 systemctl daemon-reload
-systemctl enable strfry
-systemctl restart strfry
+systemctl enable bunker-relay
+systemctl restart bunker-relay
 
 # 8. Configure nginx and SSL
 echo "--- Configuring nginx and SSL ---"
@@ -169,8 +168,8 @@ fi
 # If no cert, configure for http challenge.
 if [ ! -f /root/.acme.sh/${HOST}_ecc/${HOST}.cer ]; then
     echo "Creating nginx site config for http challenge"
-    cat > /etc/nginx/sites-available/strfry << NGINX_EOF
-map \$http_upgrade \$connection_upgrade {
+    cat > /etc/nginx/sites-available/bunker-relay << NGINX_EOF
+map \$http_upgrade \$bunker_relay_connection_upgrade {
     default upgrade;
     ''      close;
 }
@@ -187,7 +186,7 @@ server {
         proxy_pass http://127.0.0.1:7777;
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection \$connection_upgrade;
+        proxy_set_header Connection \$bunker_relay_connection_upgrade;
         proxy_set_header Host \$host;
         proxy_set_header x-real-ip \$remote_addr;
         proxy_set_header x-forwarded-for \$proxy_add_x_forwarded_for;
@@ -196,7 +195,7 @@ server {
 }
 NGINX_EOF
     mkdir -p /var/www/html
-    ln -sf /etc/nginx/sites-available/strfry /etc/nginx/sites-enabled/
+    ln -sf /etc/nginx/sites-available/bunker-relay /etc/nginx/sites-enabled/
     if [ -f /etc/nginx/sites-enabled/default ]; then
         rm -f /etc/nginx/sites-enabled/default
     fi
@@ -207,11 +206,11 @@ NGINX_EOF
 fi
 
 # Now that cert should exist, create final config
-echo "Creating final nginx config for strfry"
-cat > /etc/nginx/sites-available/strfry << NGINX_EOF
-limit_conn_zone \$binary_remote_addr zone=perip:10m;
+echo "Creating final nginx config for the relay"
+cat > /etc/nginx/sites-available/bunker-relay << NGINX_EOF
+limit_conn_zone \$binary_remote_addr zone=bunker_relay_perip:10m;
 
-map \$http_upgrade \$connection_upgrade {
+map \$http_upgrade \$bunker_relay_connection_upgrade {
     default upgrade;
     ''      close;
 }
@@ -230,13 +229,13 @@ server {
     ssl_certificate_key /root/.acme.sh/${HOST}_ecc/${HOST}.key;
     ssl_trusted_certificate /root/.acme.sh/${HOST}_ecc/ca.cer;
 
-    limit_conn perip 200;
+    limit_conn bunker_relay_perip 200;
 
     location / {
         proxy_pass http://127.0.0.1:7777;
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection \$connection_upgrade;
+        proxy_set_header Connection \$bunker_relay_connection_upgrade;
         proxy_set_header Host \$host;
         proxy_set_header x-real-ip \$remote_addr;
         proxy_set_header x-forwarded-for \$proxy_add_x_forwarded_for;
@@ -244,24 +243,24 @@ server {
     }
 }
 NGINX_EOF
-ln -sf /etc/nginx/sites-available/strfry /etc/nginx/sites-enabled/
+ln -sf /etc/nginx/sites-available/bunker-relay /etc/nginx/sites-enabled/
 if [ -f /etc/nginx/sites-enabled/default ]; then
     rm -f /etc/nginx/sites-enabled/default
 fi
 systemctl restart nginx
 
-echo "--- strfry deployment complete ---"
+echo "--- nostr-bunker-relay deployment complete ---"
 echo
 echo "File locations:"
-echo "  - Binary:      ${STRFRY_BINARY_PATH}"
-echo "  - Config:      ${STRFRY_CONFIG}"
-echo "  - Service:     /etc/systemd/system/strfry.service"
+echo "  - Binary:      ${RELAY_BINARY_PATH}"
+echo "  - Config:      ${RELAY_CONFIG}"
+echo "  - Service:     /etc/systemd/system/bunker-relay.service"
 echo
 echo "Logs are managed by systemd's journal."
-echo "View logs with: journalctl -u strfry -f"
+echo "View logs with: journalctl -u bunker-relay -f"
 echo
-echo "To stop:  systemctl stop strfry"
-echo "To start: systemctl start strfry"
-echo "To check status: systemctl status strfry"
+echo "To stop:  systemctl stop bunker-relay"
+echo "To start: systemctl start bunker-relay"
+echo "To check status: systemctl status bunker-relay"
 
 EOF

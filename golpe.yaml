@@ -1,4 +1,4 @@
-appName: strfry
+appName: bunker-relay
 features:
     ssl: true
     config: true

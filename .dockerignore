@@ -1,7 +1,7 @@
 .vscode/
 .cache/
 build/
-strfry
+bunker-relay
 *.md
 *.Dockerfile
 Dockerfile

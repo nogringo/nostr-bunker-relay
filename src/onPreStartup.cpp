@@ -28,7 +28,7 @@ void onPreStartup(int argc, char **argv) {
 
     std::cout << "\n";
 
-    std::cout << "To start the relay, run: strfry relay\n";
+    std::cout << "To start the relay, run: bunker-relay relay\n";
 
     std::cout << "\n";
 

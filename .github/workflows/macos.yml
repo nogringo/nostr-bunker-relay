@@ -15,9 +15,9 @@ concurrency:
 jobs:
   macos:
     runs-on: macos-latest
-    name: A job to build and run strfry on macOS
+    name: Build and test on macOS
     steps:
-      - name: Checkout strfry
+      - name: Checkout
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
@@ -27,13 +27,13 @@ jobs:
           brew update
           brew install pkg-config libtool openssl zlib secp256k1 libuv perl
 
-      - name: Build strfry
+      - name: Build
         run: |
           git submodule update --init
           make setup-golpe
           make -j$(sysctl -n hw.logicalcpu)
-          if ! [ -f ./strfry ]; then
-             echo "Strfry build failed."
+          if ! [ -f ./bunker-relay ]; then
+             echo "Build failed."
              exit 1
           fi
 

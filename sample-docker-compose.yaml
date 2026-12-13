@@ -1,7 +1,7 @@
 services:
-  strfry-nostr-relay:
+  nostr-bunker-relay:
     build: .
     volumes:
-      - /path/to/strfry.conf:/etc/strfry.conf
+      - /path/to/bunker-relay.conf:/etc/bunker-relay.conf
     ports:
       - "7777:7777"

@@ -1,6 +1,6 @@
 # nostr-bunker-relay
 
-A relay dedicated to [NIP-46](https://github.com/nostr-protocol/nips/blob/master/46.md) remote signing (Nostr Connect, "bunkers"). It started as a fork of [strfry](https://github.com/hoytech/strfry), and only keeps what NIP-46 needs. The binary and its config file keep the `strfry` name.
+A relay dedicated to [NIP-46](https://github.com/nostr-protocol/nips/blob/master/46.md) remote signing (Nostr Connect, "bunkers"). It started as a fork of [strfry](https://github.com/hoytech/strfry), and only keeps what NIP-46 needs. Its binary and config file are named `bunker-relay`, so it can run next to strfry on the same machine.
 
 * Only kind 24133 is accepted, with events of up to 256 KiB
 * Events are kept in memory and never written to disk. A signer that is briefly offline gets the requests of the last 10 minutes when it reconnects
@@ -39,7 +39,7 @@ To upgrade, do the following:
 
 ## Running
 
-    ./strfry relay
+    ./bunker-relay relay
 
 By default, it listens on port 7777 and only accepts connections from localhost. In production, put it behind a reverse proxy such as nginx, which handles TLS and passes the client's IP, as described in the [deployment guide](docs/DEPLOYMENT.md).
 
@@ -47,12 +47,14 @@ By default, it listens on port 7777 and only accepts connections from localhost.
 
 The config file is searched in the following locations, and the first one found is used:
 
-1. The `--config` option, for example: `strfry --config /path/to/strfry.conf relay`
-1. The `STRFRY_CONFIG` environment variable
-1. `/etc/strfry.conf`
-1. `./strfry.conf`
+1. The `--config` option, for example: `bunker-relay --config /path/to/bunker-relay.conf relay`
+1. The `BUNKER-RELAY_CONFIG` environment variable. Shells don't accept a dash in a variable name, so set it with `env`: `env BUNKER-RELAY_CONFIG=/path/to/bunker-relay.conf bunker-relay relay`
+1. `/etc/bunker-relay.conf`
+1. `./bunker-relay.conf`
 
-The [strfry.conf](strfry.conf) of this repo lists every setting with a description. Its values are also the defaults, used for settings left out of a config file. Changes to the config file apply without a restart, except for settings marked "restart required".
+A single setting can also be overridden on the command line, for example: `bunker-relay --set relay.port=7778 relay`
+
+The [bunker-relay.conf](bunker-relay.conf) of this repo lists every setting with a description. Its values are also the defaults, used for settings left out of a config file. Changes to the config file apply without a restart, except for settings marked "restart required".
 
 These are commonly changed settings:
 
@@ -66,7 +68,7 @@ These are commonly changed settings:
 
 On Linux, several relay processes can listen on the same port, thanks to the `REUSE_PORT` socket option. To upgrade the binary, or to change a setting that requires a restart:
 
-1. Start a new process with the same config: `strfry relay`
+1. Start a new process with the same config: `bunker-relay relay`
 1. As soon as it has started, send `SIGUSR1` to the old one: `kill -USR1 $OLD_PID`
 
 On `SIGUSR1`, the old process closes all its connections with code 1012 (service restart), and exits 3 seconds later. Clients can reconnect immediately, to the new process. Each process keeps its own events in memory, so:
@@ -81,13 +83,13 @@ Prometheus metrics are served at `/metrics`, on the same port as the websocket s
 
 * `nostr_client_messages_total{verb}`: messages received from clients, by verb (EVENT, REQ, CLOSE)
 * `nostr_relay_messages_total{verb}`: messages sent to clients, by verb (EVENT, OK, EOSE, CLOSED, NOTICE)
-* `strfry_write_events_total`: events accepted
-* `strfry_write_dups_total`: events that were already stored
-* `strfry_connections_current`: open websocket connections
-* `strfry_slow_client_terminations_total`: connections closed because they didn't read what the relay sent them
-* `strfry_pending_outbound_bytes`: bytes waiting to be sent, across all connections
-* `strfry_rate_limited_total{limit}`: messages refused by `relay.rateLimit`, by limit (`ip` or `recipient`)
-* `strfry_remote_signing_stored_bytes`: memory used by stored events
+* `bunker_relay_write_events_total`: events accepted
+* `bunker_relay_write_dups_total`: events that were already stored
+* `bunker_relay_connections_current`: open websocket connections
+* `bunker_relay_slow_client_terminations_total`: connections closed because they didn't read what the relay sent them
+* `bunker_relay_pending_outbound_bytes`: bytes waiting to be sent, across all connections
+* `bunker_relay_rate_limited_total{limit}`: messages refused by `relay.rateLimit`, by limit (`ip` or `recipient`)
+* `bunker_relay_remote_signing_stored_bytes`: memory used by stored events
 
 To scrape them, add a job to your `prometheus.yml`:
 

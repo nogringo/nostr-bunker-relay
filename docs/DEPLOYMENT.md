@@ -12,7 +12,7 @@ We'll assume you have a running VPS that you have access to:
 
 The goal is to have:
 
-- A running strfry relay
+- A running nostr-bunker-relay
 - With a letsencrypt certificate
 
 ## Provision your server
@@ -37,9 +37,9 @@ While you wait for your server to provision, go to your DNS provider and point a
         # Update deps
         sudo apt update
 
-        # Download strfry
-        git clone https://github.com/nogringo/nostr-bunker-relay.git strfry
-        cd strfry
+        # Download the relay
+        git clone https://github.com/nogringo/nostr-bunker-relay.git
+        cd nostr-bunker-relay
 
         # Install compilation dependencies
         sudo apt install -y git build-essential libyaml-perl libtemplate-perl libregexp-grammars-perl libssl-dev zlib1g-dev libsecp256k1-dev ufw
@@ -51,8 +51,8 @@ While you wait for your server to provision, go to your DNS provider and point a
 
         # Go get coffee, this takes a few minutes on a single vCPU
 
-        # Install strfry
-        sudo cp strfry /usr/local/bin
+        # Install the relay
+        sudo cp bunker-relay /usr/local/bin
 
         # Install web hosting dependencies
         sudo apt install nginx certbot python3-certbot-nginx
@@ -65,24 +65,22 @@ While you wait for your server to provision, go to your DNS provider and point a
 
         sudo service nginx restart
 
-Note, at this point your nginx will just try to pass all connections to a nonexistent strfry endpoint, get frustrated, and refuse the connection.
+Note, at this point your nginx will just try to pass all connections to a nonexistent relay endpoint, get frustrated, and refuse the connection.
 
-### Configure Strfry
+### Create the user
 
-- Create user 
-
-        sudo useradd -M -s /usr/sbin/nologin strfry
+        sudo useradd -M -s /usr/sbin/nologin bunker-relay
 
 
 ### Sample NGINX Starter Config
 
 Note here you'll use the DNS name you configured above
 
-        limit_conn_zone $binary_remote_addr zone=perip:10m;
+        limit_conn_zone $binary_remote_addr zone=bunker_relay_perip:10m;
 
         server{
             server_name relay.yourdomain.com;
-            limit_conn perip 200;
+            limit_conn bunker_relay_perip 200;
             location / {
                 proxy_set_header X-Real-IP $remote_addr;
                 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -94,7 +92,7 @@ Note here you'll use the DNS name you configured above
             }
         }
 
-The `X-Real-IP` line is required: strfry applies `relay.rateLimit` per client IP, and without this header all clients would share the budget of the proxy. If you use another reverse proxy, make sure it overwrites `X-Real-IP` instead of passing on the value sent by the client.
+The `X-Real-IP` line is required: the relay applies `relay.rateLimit` per client IP, and without this header all clients would share the budget of the proxy. If you use another reverse proxy, make sure it overwrites `X-Real-IP` instead of passing on the value sent by the client.
 
 Signers stay connected all the time, and each one uses two nginx connections (client and upstream). Raise the limits in `/etc/nginx/nginx.conf`, otherwise a few hundred users are enough to fill them:
 
@@ -104,27 +102,27 @@ Signers stay connected all the time, and each one uses two nginx connections (cl
             worker_connections 32768;
         }
 
-### Install strfry.conf
+### Install bunker-relay.conf
 
 Check system hard limit `ulimit -Hn` 
 
-If for example `524288` can set this to `nofiles = 524288` in strfry.conf (or set to 0)
+If for example `524288` can set this to `nofiles = 524288` in bunker-relay.conf (or set to 0)
 
-Copy the strfry.conf file to /etc and change ownership:
+Copy the bunker-relay.conf file to /etc and change ownership:
 
-        sudo cp strfry.conf /etc/strfry.conf
-        sudo chown strfry:strfry /etc/strfry.conf
+        sudo cp bunker-relay.conf /etc/bunker-relay.conf
+        sudo chown bunker-relay:bunker-relay /etc/bunker-relay.conf
 
 ### Install Systemd File
 
-Put the following file at /etc/systemd/system/strfry.service
+Put the following file at /etc/systemd/system/bunker-relay.service
 
         [Unit]
-        Description=strfry relay service
+        Description=nostr-bunker-relay
 
         [Service]
-        User=strfry
-        ExecStart=/usr/local/bin/strfry relay
+        User=bunker-relay
+        ExecStart=/usr/local/bin/bunker-relay relay
         Restart=on-failure
         RestartSec=5
         ProtectHome=yes
@@ -137,16 +135,16 @@ Put the following file at /etc/systemd/system/strfry.service
     
 Now enable this service and start it
 
-        sudo systemctl enable strfry.service
-        sudo systemctl start strfry
+        sudo systemctl enable bunker-relay.service
+        sudo systemctl start bunker-relay
 
-        sudo systemctl status strfry
+        sudo systemctl status bunker-relay
 
 You can curl to ensure things are running:
 
         curl localhost:7777 
 
-Tells you that strfry is running
+Tells you that the relay is running
 
         curl localhost:80
 

@@ -10,9 +10,9 @@ import { openWebSocket, waitForRelay, WsClient } from "../utils/websocketClient.
 import { bytesToHex, hexToBytes } from "../utils/events.js";
 import ids from "../utils/dummyIds.json" with { type: "json" };
 
-// Runs against the shipped strfry.conf, so that config regressions are caught too.
+// Runs against the shipped bunker-relay.conf, so that config regressions are caught too.
 
-const workDir = path.join(os.tmpdir(), "strfry-bunker-tests");
+const workDir = path.join(os.tmpdir(), "bunker-relay-tests");
 const cfgPath = path.join(workDir, "bunker.conf");
 const port = 40554;
 const wsUrl = `ws://127.0.0.1:${port}`;
@@ -23,8 +23,8 @@ async function metric(name) {
   return Number(text.match(new RegExp(`^${name} (-?\\d+)`, "m"))[1]);
 }
 
-const slowClientTerminations = () => metric("strfry_slow_client_terminations_total");
-const pendingOutbound = () => metric("strfry_pending_outbound_bytes");
+const slowClientTerminations = () => metric("bunker_relay_slow_client_terminations_total");
+const pendingOutbound = () => metric("bunker_relay_pending_outbound_bytes");
 
 function relayRssMB() {
   try {
@@ -47,7 +47,7 @@ function writeConfig(conf) {
 }
 
 function replaceSetting(conf, from, to) {
-  expect(conf.includes(from), `strfry.conf does not contain: ${from}`);
+  expect(conf.includes(from), `bunker-relay.conf does not contain: ${from}`);
   return conf.replace(from, to);
 }
 
@@ -566,7 +566,7 @@ async function testRestart() {
 }
 
 async function startRelay() {
-  const relay = spawn("./strfry", ["--config", cfgPath, "relay"], { stdio: ["ignore", "ignore", "pipe"] });
+  const relay = spawn("./bunker-relay", ["--config", cfgPath, "relay"], { stdio: ["ignore", "ignore", "pipe"] });
   let logs = "";
   await new Promise((resolve, reject) => {
     relay.stderr.on("data", (d) => {
@@ -601,12 +601,12 @@ async function runTests(tests) {
 }
 
 async function main() {
-  let conf = readFileSync("./strfry.conf", "utf-8");
+  let conf = readFileSync("./bunker-relay.conf", "utf-8");
   conf = replaceSetting(conf, "port = 7777", `port = ${port}`);
   conf = replaceSetting(conf, "nofiles = 524288", "nofiles = 0");
   writeConfig(conf);
 
-  const relay = spawn("./strfry", ["--config", cfgPath, "relay"], { stdio: "ignore" });
+  const relay = spawn("./bunker-relay", ["--config", cfgPath, "relay"], { stdio: "ignore" });
   relayPid = relay.pid;
   let failed = 0;
 
