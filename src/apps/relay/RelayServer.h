@@ -84,7 +84,6 @@ struct MsgReqMonitor : NonCopyable {
 
 struct IngesterCtx {
     secp256k1_context *secpCtx = secp256k1_context_create(SECP256K1_CONTEXT_VERIFY);
-    FilterValidator filterValidator;
 };
 
 struct RelayServer {
@@ -106,7 +105,7 @@ struct RelayServer {
 
     void runIngester(ThreadPool<MsgIngester>::Thread &thr);
     bool ingesterProcessEvent(IngesterCtx &ctx, uint64_t connId, const std::string &ipAddr, const tao::json::value &origJson);
-    void ingesterProcessReq(IngesterCtx &ctx, uint64_t connId, const std::string &ipAddr, const tao::json::value &arr, std::string &outSubIdStr);
+    void ingesterProcessReq(uint64_t connId, const std::string &ipAddr, const tao::json::value &arr, std::string &outSubIdStr);
     void ingesterProcessClose(uint64_t connId, const tao::json::value &arr);
 
     void runReqMonitor(ThreadPool<MsgReqMonitor>::Thread &thr);

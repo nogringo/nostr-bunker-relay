@@ -15,4 +15,3 @@ std::string renderIP(std::string_view ipBytes);
 std::string renderSize(uint64_t si);
 std::string renderPercent(double p);
 std::string parseIP(const std::string &ip);
-void parseCommaSeparatedKinds(std::string_view str, flat_hash_set<uint64_t> &out);

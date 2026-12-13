@@ -67,7 +67,7 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
                                     continue;
                                 }
 
-                                ingesterProcessReq(ctx, msg->connId, msg->ipAddr, arr, subIdStr);
+                                ingesterProcessReq(msg->connId, msg->ipAddr, arr, subIdStr);
                             } catch (std::exception &e) {
                                 if (subIdStr.size()) sendClosedError(msg->connId, subIdStr, std::string("bad req: ") + e.what());
                                 else sendNoticeError(msg->connId, std::string("bad req: ") + e.what());
@@ -157,15 +157,15 @@ bool RelayServer::ingesterProcessEvent(IngesterCtx &ctx, uint64_t connId, const 
     return true;
 }
 
-void RelayServer::ingesterProcessReq(IngesterCtx &ctx, uint64_t connId, const std::string &ipAddr, const tao::json::value &arr, std::string &outSubIdStr) {
+void RelayServer::ingesterProcessReq(uint64_t connId, const std::string &ipAddr, const tao::json::value &arr, std::string &outSubIdStr) {
     if (arr.get_array().size() < 2 + 1) throw herr("arr too small");
     outSubIdStr = jsonGetString(arr[1], "subscription id was not a string");
-    if (arr.get_array().size() > 2 + cfg().relay__maxReqFilterSize) throw herr("arr too big");
+    if (arr.get_array().size() > 2 + cfg().relay__maxFiltersPerReq) throw herr("too many filters");
 
     Subscription sub(connId, outSubIdStr, NostrFilterGroup::fromReq(arr));
 
     try {
-        ctx.filterValidator.validate(sub.filterGroup);
+        validateFilters(sub.filterGroup);
     } catch (std::exception &e) {
         throw herr("filter validation failed: ", e.what());
     }

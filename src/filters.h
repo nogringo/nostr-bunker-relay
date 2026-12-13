@@ -286,63 +286,29 @@ struct NostrFilterGroup : NonCopyable {
     }
 };
 
-struct FilterValidator : NonCopyable {
-    uint64_t configVer = 0;
-    flat_hash_set<uint64_t> allowedKinds;
+// Clients can't list who talks to whom: each filter must name the keys it is about
+inline void validateFilters(const NostrFilterGroup &fg) {
+    if (fg.filters.empty()) throw herr("no filter can match");
 
-    void setupValidator() {
-       parseCommaSeparatedKinds(cfg().relay__filterValidation__allowedKinds, allowedKinds);
-    }
+    auto isValidSize = [](size_t n){ return n >= 1 && n <= cfg().relay__maxAuthorOrTagValues; };
 
-    void validate(const NostrFilterGroup &fg) {
-        if (!cfg().relay__filterValidation__enabled) return;
+    for (const auto &filter : fg.filters) {
+        bool hasValidAuthor = filter.authors && isValidSize(filter.authors->size());
+        bool hasValidPTag = false;
+        bool hasValidETag = false;
 
-        if (configVer != cfg().version()) {
-            setupValidator();
-            configVer = cfg().version();
+        auto pTagIt = filter.tags.find('p');
+        if (pTagIt != filter.tags.end()) {
+            hasValidPTag = isValidSize(pTagIt->second.size());
         }
 
-        size_t numFilters = fg.filters.size();
-        if (numFilters < cfg().relay__filterValidation__minFiltersPerReq ||
-            numFilters > cfg().relay__filterValidation__maxFiltersPerReq) {
-            throw herr("invalid number of filters: ", numFilters);
+        auto eTagIt = filter.tags.find('e');
+        if (eTagIt != filter.tags.end()) {
+            hasValidETag = isValidSize(eTagIt->second.size());
         }
 
-        for (const auto &filter : fg.filters) {
-            if (filter.kinds) {
-                size_t numKinds = filter.kinds->size();
-                if (numKinds > cfg().relay__filterValidation__maxKindsPerFilter) {
-                    throw herr("too many kinds in filter: ", numKinds);
-                }
-
-                if (!allowedKinds.empty()) {
-                    for (size_t i = 0; i < numKinds; i++) {
-                        uint64_t kind = filter.kinds->at(i);
-                        if (!allowedKinds.contains(kind)) throw herr("kind not allowed: ", kind);
-                    }
-                }
-            }
-
-            if (cfg().relay__filterValidation__requireAuthorOrTag) {
-                auto isValidSize = [](size_t n){ return n >= 1 && n <= cfg().relay__filterValidation__maxAuthorOrTagValues; };
-                bool hasValidAuthor = filter.authors && isValidSize(filter.authors->size());
-                bool hasValidPTag = false;
-                bool hasValidETag = false;
-
-                auto pTagIt = filter.tags.find('p');
-                if (pTagIt != filter.tags.end()) {
-                    hasValidPTag = isValidSize(pTagIt->second.size());
-                }
-
-                auto eTagIt = filter.tags.find('e');
-                if (eTagIt != filter.tags.end()) {
-                    hasValidETag = isValidSize(eTagIt->second.size());
-                }
-
-                if (!hasValidAuthor && !hasValidPTag && !hasValidETag) {
-                    throw herr("filter must have between 1 and ", cfg().relay__filterValidation__maxAuthorOrTagValues, " authors, p tags, or e tags");
-                }
-            }
+        if (!hasValidAuthor && !hasValidPTag && !hasValidETag) {
+            throw herr("filter must have between 1 and ", cfg().relay__maxAuthorOrTagValues, " authors, p tags, or e tags");
         }
     }
-};
+}
