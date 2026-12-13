@@ -98,15 +98,6 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
                             } catch (std::exception &e) {
                                 rejectWithNotice(std::string("bad close: ") + e.what());
                             }
-                        } else if (cmd == "NEG-OPEN" || cmd == "NEG-MSG" || cmd == "NEG-CLOSE") {
-                            PROM_INC_CLIENT_MSG(cmd);
-                            if (!cfg().relay__negentropy__enabled) throw herr("negentropy disabled");
-
-                            try {
-                                ingesterProcessNegentropy(txn, rsctx, msg->connId, arr);
-                            } catch (std::exception &e) {
-                                rejectWithNotice(std::string("negentropy error: ") + e.what());
-                            }
                         } else {
                             throw herr("unknown cmd");
                         }
@@ -127,7 +118,6 @@ void RelayServer::runIngester(ThreadPool<MsgIngester>::Thread &thr) {
 
                 tpWriter.dispatch(connId, MsgWriter{MsgWriter::CloseConn{connId}});
                 tpReqWorker.dispatch(connId, MsgReqWorker{MsgReqWorker::CloseConn{connId}});
-                tpNegentropy.dispatch(connId, MsgNegentropy{MsgNegentropy::CloseConn{connId}});
             }
         }
 
@@ -380,69 +370,4 @@ void RelayServer::ingesterProcessAuth(RelayServerCtx &rsctx, uint64_t connId, co
 
     LI << "[" << connId << "] AUTHed as " << to_hex(packed.pubkey());
     sendOKResponse(connId, to_hex(packed.id()), true, "successfully authenticated");
-}
-
-void RelayServer::ingesterProcessNegentropy(lmdb::txn &txn, RelayServerCtx &rsctx, uint64_t connId, const tao::json::value &arr) {
-    const auto &vals = arr.get_array();
-
-    if (vals.size() < 2) throw herr("negentropy query missing elements");
-
-    const auto &cmd = jsonGetString(vals[0], "negentropy command was not a string");
-    const auto &subscriptionStr = jsonGetString(vals[1], "NEG subscription id was not a string");
-
-    if (cmd == "NEG-OPEN") {
-        if (vals.size() < 4) throw herr("negentropy query missing elements");
-
-        auto maxFilterLimit = cfg().relay__negentropy__maxSyncEvents + 1;
-
-        auto filterJson = vals[2];
-        if (!filterJson.is_object()) throw herr("negentropy filter must be an object");
-
-        NostrFilterGroup filter(filterJson, maxFilterLimit);
-
-        // if the filter group contains no filter that has a kind that is not restricted,
-        // that means an unauthenticated client won't be able to see anything
-        if (ReadRestrictor::isFilterGroupFullyRestricted(filter)) {
-            auto it = rsctx.connIdToAuthSession.find(connId);
-            bool hasSession = it != rsctx.connIdToAuthSession.end();
-            bool isAuthed = hasSession && !it->second.authed.isNull();
-            if (!isAuthed) {
-                std::string challenge;
-                if (!hasSession) {
-                    challenge = rsctx.challengeGenerator.get();
-                    rsctx.connIdToAuthSession.emplace(connId, challenge);
-                    LI << "[" << connId << "] Requesting initial AUTH";
-                } else {
-                    challenge = it->second.challengeSv();
-                }
-                sendAuthChallenge(connId, challenge);
-                PROM_INC_RELAY_MSG("NEG-ERR");
-                sendToConn(connId, tao::json::to_string(tao::json::value::array({
-                    "NEG-ERR",
-                    subscriptionStr,
-                    "auth-required: requested filter requires authentication"
-                })));
-                return;
-            }
-        }
-
-        Subscription sub(connId, subscriptionStr, std::move(filter));
-
-        filterJson.get_object().erase("since");
-        filterJson.get_object().erase("until");
-        std::string filterStr = tao::json::to_string(filterJson);
-
-        std::string negPayload = from_hex(jsonGetString(vals[3], "negentropy payload not a string"));
-
-        tpNegentropy.dispatch(connId, MsgNegentropy{MsgNegentropy::NegOpen{std::move(sub), std::move(filterStr), std::move(negPayload)}});
-    } else if (cmd == "NEG-MSG") {
-        if (vals.size() < 3) throw herr("negentropy message missing elements");
-
-        std::string negPayload = from_hex(jsonGetString(vals[2], "negentropy payload not a string"));
-        tpNegentropy.dispatch(connId, MsgNegentropy{MsgNegentropy::NegMsg{connId, SubId(subscriptionStr), std::move(negPayload)}});
-    } else if (cmd == "NEG-CLOSE") {
-        tpNegentropy.dispatch(connId, MsgNegentropy{MsgNegentropy::NegClose{connId, SubId(subscriptionStr)}});
-    } else {
-        throw herr("unknown command");
-    }
 }

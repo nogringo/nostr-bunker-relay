@@ -140,38 +140,6 @@ struct MsgReqMonitor : NonCopyable {
     MsgReqMonitor(Var &&msg_) : msg(std::move(msg_)) {}
 };
 
-struct MsgNegentropy : NonCopyable {
-    struct NegOpen {
-        Subscription sub;
-        std::string filterStr;
-        std::string negPayload;
-    };
-
-    struct NegMsg {
-        uint64_t connId;
-        SubId subId;
-        std::string negPayload;
-    };
-
-    struct SetAuth {
-        uint64_t connId;
-        Bytes32 authed;
-    };
-
-    struct NegClose {
-        uint64_t connId;
-        SubId subId;
-    };
-
-    struct CloseConn {
-        uint64_t connId;
-    };
-
-    using Var = std::variant<NegOpen, SetAuth, NegMsg, NegClose, CloseConn>;
-    Var msg;
-    MsgNegentropy(Var &&msg_) : msg(std::move(msg_)) {}
-};
-
 struct RelayServerCtx {
     secp256k1_context *secpCtx = secp256k1_context_create(SECP256K1_CONTEXT_VERIFY);
     FilterValidator filterValidator;
@@ -192,7 +160,6 @@ struct RelayServer {
     ThreadPool<MsgWriter> tpWriter;
     ThreadPool<MsgReqWorker> tpReqWorker;
     ThreadPool<MsgReqMonitor> tpReqMonitor;
-    ThreadPool<MsgNegentropy> tpNegentropy;
     std::thread cronThread;
     std::thread signalHandlerThread;
 
@@ -206,15 +173,12 @@ struct RelayServer {
     void ingesterProcessReq(lmdb::txn &txn, RelayServerCtx &rsctx, uint64_t connId, const std::string &ipAddr, const tao::json::value &arr, bool countOnly, std::string &outSubIdStr);
     void ingesterProcessClose(lmdb::txn &txn, uint64_t connId, const tao::json::value &arr);
     void ingesterProcessAuth(RelayServerCtx &rsctx, uint64_t connId, const tao::json::value &eventJson);
-    void ingesterProcessNegentropy(lmdb::txn &txn, RelayServerCtx &rsctx, uint64_t connId, const tao::json::value &origJson);
 
     void runWriter(ThreadPool<MsgWriter>::Thread &thr);
 
     void runReqWorker(ThreadPool<MsgReqWorker>::Thread &thr);
 
     void runReqMonitor(ThreadPool<MsgReqMonitor>::Thread &thr);
-
-    void runNegentropy(ThreadPool<MsgNegentropy>::Thread &thr);
 
     void runCron();
 

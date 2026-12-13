@@ -1,30 +1,12 @@
-# strfry testing docs
+# Tests
 
-Tests should be run from the *root* of the project.
+Tests should be run from the *root* of the project, after building the relay:
 
-## Tests for event writing, including replacements, deletions, etc:
+    (cd test && npm ci)
+    ./test/runTests.sh
 
-    node test/writeTest.js
+`bunkerTest.js` starts the relay with the `strfry.conf` of this repo, so that config regressions are caught too. The relay listens on port 40554 during the tests.
 
-## Restricted read tests (REQ/COUNT/negentropy + ReadRestrictor logic):
+To test the parsing of subscription ids:
 
-    node test/readRestrictTest.js
-
-## Fuzz tests
-
-Note that these tests need a well populated DB. For best coverage, use the [wellordered 500k](https://wiki.wellorder.net/wiki/nostr-datasets/) data-set:
-
-    zstdcat ../nostr-dumps/nostr-wellorder-early-500k-v1.jsonl.zst | ./strfry import
-
-If successful, these tests will run forever, so you can run them overnight to see if any errors occur.
-
-The tests are deterministic, but you can change the seed by setting the `SEED` env variable.
-
-These commands test the query engine, with and without `limit`:
-
-    perl test/filterFuzzTest.pl scan-limit
-    perl test/filterFuzzTest.pl scan
-
-These commands test the monitor engine:
-
-    perl test/filterFuzzTest.pl monitor
+    make test-subid

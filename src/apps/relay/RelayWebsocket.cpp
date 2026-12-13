@@ -78,7 +78,6 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
 
         if (cfg().relay__auth__enabled && cfg().relay__auth__serviceUrl.size() > 0) output.push_back(42);
         if (cfg().relay__maxFilterLimitCount > 0) output.push_back(45);
-        if (cfg().relay__negentropy__enabled) output.push_back(77);
 
         std::sort(output.get_array().begin(), output.get_array().end());
 
@@ -109,7 +108,6 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
                 { "supported_nips", supportedNips() },
                 { "software", "git+https://github.com/hoytech/strfry.git" },
                 { "version", APP_GIT_VERSION },
-                { "negentropy", negentropy::PROTOCOL_VERSION - 0x60 },
                 { "limitation", tao::json::value({
                     { "max_message_length", cfg().relay__maxWebsocketPayloadSize },
                     { "max_subscriptions", cfg().relay__maxSubsPerConnection },
@@ -161,11 +159,10 @@ void RelayServer::runWebsocket(ThreadPool<MsgWebsocket>::Thread &thr) {
             struct {
                 std::string supportedNips;
                 std::string version;
-                uint64_t negentropy;
                 std::function<std::string(std::string_view)> maybeUrl;
                 std::function<std::string(std::string_view)> maybeNpub;
                 uint64_t uptime;
-            } ctx = { tao::json::to_string(supportedNips()), APP_GIT_VERSION, negentropy::PROTOCOL_VERSION - 0x60, maybeUrl, maybeNpub, (uint64_t)::time(nullptr) - serverStart };
+            } ctx = { tao::json::to_string(supportedNips()), APP_GIT_VERSION, maybeUrl, maybeNpub, (uint64_t)::time(nullptr) - serverStart };
 
             rendered = preGenerateHttpResponse("text/html", ::strfrytmpl::landing(ctx).str);
             ver = cfg().version();

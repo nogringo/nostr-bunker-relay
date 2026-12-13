@@ -22,7 +22,7 @@ config:
     desc: "External relay URL (beginning with wss://). Required in order to validate challenge responses."
     default: ""
   - name: relay__auth__restrictedReadKinds
-    desc: "Comma-separated list of event kinds that require NIP-42 AUTH to read via REQ/COUNT/NEG-OPEN. Example for DMs: '4,1059'."
+    desc: "Comma-separated list of event kinds that require NIP-42 AUTH to read via REQ/COUNT. Example for DMs: '4,1059'."
     default: "4, 1059"
   - name: relay__auth__restrictReadToInvolvedPubkey
     desc: "When a filter matches restrictedReadKinds, also require the authenticated pubkey to appear in its 'authors' or '#p' set."
@@ -163,17 +163,6 @@ config:
     desc: reqMonitor threads: Handle filtering of new events
     default: 3
     noReload: true
-  - name: relay__numThreads__negentropy
-    desc: negentropy threads: Handle negentropy protocol messages
-    default: 2
-    noReload: true
-
-  - name: relay__negentropy__enabled
-    desc: "Support negentropy protocol messages"
-    default: true
-  - name: relay__negentropy__maxSyncEvents
-    desc: "Maximum records that sync will process before returning an error"
-    default: 1000000
 
   - name: relay__filterValidation__enabled
     desc: "Enable strict filter validation for REQ messages"

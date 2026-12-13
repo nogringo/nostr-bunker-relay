@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { finalizeEvent } from "@nostr/tools";
 
 export function sha256(message) {
   return createHash("sha256").update(message).digest("hex");
@@ -50,22 +49,4 @@ export function buildEvent({
   const sig = "0".repeat(128);
 
   return { ...evt, id, sig };
-}
-
-export function signEvent(authChallengeString, relayUrl, sec) {
-  const secBytes = hexToBytes(sec);
-  const authEvent = finalizeEvent(
-    {
-      kind: 22242,
-      created_at: Math.floor(Date.now() / 1000),
-      tags: [
-        ["relay", relayUrl],
-        ["challenge", authChallengeString],
-      ],
-      content: "",
-    },
-    secBytes,
-  );
-
-  return authEvent;
 }

@@ -1,5 +1,5 @@
 BIN  ?= strfry
-APPS ?= dbutils relay mesh
+APPS ?= dbutils relay
 OPT  ?= -O3 -g
 
 include golpe/rules.mk
