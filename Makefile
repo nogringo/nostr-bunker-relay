@@ -32,9 +32,13 @@ build/StrfryTemplates.h: $(shell find src/tmpls/ -type f -name '*.tmpl')
 
 src/apps/relay/RelayWebsocket.o: build/StrfryTemplates.h
 
-.PHONY: test-subid
-test-subid: build/subid_tests
+.PHONY: test-unit
+test-unit: build/subid_tests build/ratelimiter_tests
 	build/subid_tests
+	build/ratelimiter_tests
 
 build/subid_tests: test/tests/SubIdTests.cpp build/golpe.h
+	$(CXX) $(CXXFLAGS) $(INCS) $< -o $@
+
+build/ratelimiter_tests: test/tests/RateLimiterTests.cpp src/apps/relay/RateLimiter.h build/golpe.h
 	$(CXX) $(CXXFLAGS) $(INCS) $< -o $@

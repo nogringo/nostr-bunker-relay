@@ -26,8 +26,9 @@
 struct RateLimiter : NonCopyable {
     enum class Verdict { Allowed, IpLimited, RecipientLimited };
 
-  private:
     static constexpr size_t MAX_CONVERSATIONS_PER_GENERATION = 500'000;
+
+  private:
     static constexpr uint64_t SWEEP_INTERVAL_US = 60'000'000;
 
     // Trees instead of hash tables because keys are chosen by untrusted clients (hash flooding)
@@ -121,7 +122,7 @@ struct RateLimiter : NonCopyable {
     }
 
     uint64_t sweepAndGetTime() {
-        uint64_t now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        uint64_t now = getTimeUs();
 
         if (now - lastSweep > SWEEP_INTERVAL_US) {
             for (auto *buckets : { &ips, &rejections, &recipients, &strangerIps, &storedEventDownloads }) buckets->removeFull(now);
@@ -149,6 +150,10 @@ struct RateLimiter : NonCopyable {
     }
 
   public:
+    uint64_t (*getTimeUs)() = []{
+        return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+
     static std::string getIpKey(std::string_view ip) {
         static constexpr std::string_view v4MappedPrefix("\0\0\0\0\0\0\0\0\0\0\xff\xff", 12);
 
