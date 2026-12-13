@@ -101,7 +101,8 @@ struct RemoteSigningStore : NonCopyable {
         PackedEventView packed(packedStr);
         Bytes32 id(packed.id());
         auto recipient = getRemoteSigningRecipient(packed);
-        uint64_t expiresAt = packed.created_at() + cfg().events__ephemeralEventsLifetimeSeconds;
+        // Not from created_at alone, otherwise events dated in the future would be kept longer
+        uint64_t expiresAt = std::min(packed.created_at(), hoytech::curr_time_s()) + cfg().events__ephemeralEventsLifetimeSeconds;
 
         std::lock_guard<std::mutex> lock(mutex);
 

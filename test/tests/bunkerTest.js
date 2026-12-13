@@ -441,9 +441,10 @@ const testsWithTightLimits = {
     expect(got.join() === events.slice(-3).map((e) => e.id).sort().join(), `${got.length} events left instead of the last 3`);
   },
 
-  async "stored events expire"() {
+  async "stored events expire, even when dated in the future"() {
     const target = newKey();
-    await publish(await connect(), rpcEvent(app, target));
+    const client = await connect();
+    for (const skew of [0, 600]) await publish(client, rpcEvent(app, target, { skew }));
     await delay(3_100);
     const msgs = await subscribe(await connect(), inbox(target));
     expect(msgs.length === 1 && msgs[0][0] === "EOSE", "expired event was served");
